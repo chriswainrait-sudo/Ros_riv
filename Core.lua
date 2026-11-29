@@ -593,9 +593,9 @@ function RR.Toggle(tab,id,title,default,callback)
         if callback then callback(value == true) end
     end})
 end
-function RR.Slider(tab,id,title,default,min,max,round)
+function RR.Slider(tab,id,title,default,min,max,round,step)
     RR.State[id] = default
-    return tab:AddSlider(id,{Title=title,Default=default,Min=min,Max=max,Rounding=round or 0,Callback=function(v) RR.State[id]=v end})
+    return tab:AddSlider(id,{Title=title,Default=default,Min=min,Max=max,Rounding=round or 0,Step=step,Callback=function(v) RR.State[id]=v end})
 end
 function RR.Dropdown(tab,id,title,values,default,callback)
     RR.State[id]=default

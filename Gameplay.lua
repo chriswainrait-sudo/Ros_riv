@@ -7,11 +7,11 @@ RR.Toggle(Tabs.Main,'AutoParry','Auto Swing',false,function(enabled)
     if not enabled and RR.ResetNativeSwing and not RR.SwingEnabled() then RR.ResetNativeSwing() end
     print('[AutoSwing] '..(enabled and 'enabled' or 'disabled'))
 end)
+RR.Slider(Tabs.Main,'ParryRadius','Auto Swing Radius',7.5,7.5,24.5,1,.5)
 RR.Toggle(Tabs.Main,'AutoSave','Auto Save')
 RR.Toggle(Tabs.Main,'AutoCharge','Auto Charge')
 RR.Toggle(Tabs.Main,'AutoServe','Auto Serve')
 RR.Toggle(Tabs.Main,'AutoAbility','Auto Ability')
-RR.Slider(Tabs.Main,'ParryRadius','Contact Distance',7,2,12,1)
 RR.Slider(Tabs.Main,'ParryLead','Prediction (ms)',35,0,140)
 RR.Slider(Tabs.Main,'SaveHeight','Save Height',7,2,18,1)
 Tabs.Main:AddSection('Match & Farm','Right')
@@ -37,7 +37,6 @@ Tabs.Rage:AddSection('Advanced Returns','Left')
 RR.Toggle(Tabs.Rage,'PerfectRelease','Perfect Release')
 RR.Toggle(Tabs.Rage,'AutoSmash','Auto Smash')
 RR.Toggle(Tabs.Rage,'CornerAim','Corner Aim')
-RR.Toggle(Tabs.Rage,'FastReaction','Fast Reaction')
 RR.Slider(Tabs.Rage,'SmashHeight','Smash Height',6,2,18,1)
 Tabs.Rage:AddSection('Court Control','Right')
 RR.Toggle(Tabs.Rage,'Intercept','Predictive Intercept')
@@ -203,7 +202,7 @@ end
 local nativeInput,nativeHit,nativeBall= nil,-math.huge,nil
 local nativePressedAt,nativeAttempted,nativeSawAway=0,false,false
 local nativeOutsideSince
-local function swingEnabled() return active('AutoParry') or S.PerfectRelease or S.AutoCharge or S.AutoSmash or S.FastReaction end
+local function swingEnabled() return active('AutoParry') or S.PerfectRelease or S.AutoCharge or S.AutoSmash end
 RR.SwingEnabled=swingEnabled
 local swingLogAt=0
 local function swingLog(reason,sample,force)
@@ -244,8 +243,7 @@ local function nativeSwing(dt)
     local sample=RR.Snapshot()
     local root,h=RR.Root()
     if not root or not h or h.Health<=0 then RR.ResetNativeSwing(); return end
-    local radius=math.min(11,S.ParryRadius)
-    if S.FastReaction then radius=11 end
+    local radius=math.clamp(tonumber(S.ParryRadius) or 7.5,7.5,24.5)
     local distance=sample and (sample.Position-root.Position).Magnitude
     if nativeInput and nativeInput.IsPressed then
         local charge=S.PerfectRelease or S.AutoCharge or S.AutoSmash
@@ -409,7 +407,7 @@ local function update(dt)
     local horizon=math.clamp(S.ParryLead/1000+(LocalPlayer:GetNetworkPing() or 0),0,.2)
     local future=delta+relative*horizon
     local expected=future.Magnitude<distance
-    local parry=active('AutoParry') or S.AutoCharge or S.PerfectRelease or S.AutoSmash or S.FastReaction
+    local parry=active('AutoParry') or S.AutoCharge or S.PerfectRelease or S.AutoSmash
     if hitBall==ball and now-hitAt<.22 then incoming=false end
     if S.AutoSmash or S.AutoJump then
         if incoming and distance<reach+12 and p.Y>root.Position.Y+S.SmashHeight then jump(root,humanoid,now) end

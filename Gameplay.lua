@@ -3,7 +3,7 @@ local function active(id) return S[id] or S.AutoFarm and (id=='AutoParry' or id=
 RR.Enabled=active
 Tabs.Main:AddSection('Automation','Left')
 RR.Toggle(Tabs.Main,'AutoParry','Auto Swing',false,function(enabled)
-    if enabled then RR.NextCircleSearch=0 end
+    if enabled then RR.NeedsRuntime=true;RR.NextScan=0 end
     if not enabled and RR.ResetNativeSwing and not RR.SwingEnabled() then RR.ResetNativeSwing() end
     print('[AutoSwing] '..(enabled and 'enabled' or 'disabled'))
 end)
@@ -241,7 +241,7 @@ function RR.ResetNativeSwing()
 end
 local function nativeSwing(dt)
     local now=os.clock()
-    local sample=RR.CircleSnapshot()
+    local sample=RR.Snapshot()
     local root,h=RR.Root()
     if not root or not h or h.Health<=0 then RR.ResetNativeSwing(); return end
     local radius=math.min(11,S.ParryRadius)
@@ -252,16 +252,17 @@ local function nativeSwing(dt)
         if not sample or not charge and now-nativePressedAt>=.015 or charge and (distance<=radius or now-nativePressedAt>=1.2 or distance>90) then
             RR.ReleaseNative()
             nativeHit=now
-            swingLog('Swing released at circle contact',sample,true)
+            swingLog('Swing released at ball contact',sample,true)
         end
         return
     end
-    if not sample then swingLog('waiting for live BallShadow circle',nil); return end
+    if not sample then swingLog('waiting for real ball XYZ coordinates',nil); return end
+    if sample.Ball~=nativeBall then nativeBall,nativeAttempted,nativeOutsideSince=sample.Ball,false,nil end
     if distance>=radius+8 then
         nativeOutsideSince=nativeOutsideSince or now
         if nativeAttempted and now-nativeOutsideSince>=.2 and now-nativeHit>=.6 then
             nativeAttempted=false
-            swingLog('rearmed after leaving circle range',sample,true)
+            swingLog('rearmed after ball leaves contact range',sample,true)
         end
     else nativeOutsideSince=nil end
     if nativeAttempted or now-nativeHit<.6 then swingLog('one tap already sent; waiting for exit',sample); return end
@@ -270,7 +271,7 @@ local function nativeSwing(dt)
     local closing=distance>.01 and -delta:Dot(velocity)/distance or 0
     local charge=S.PerfectRelease or S.AutoCharge or S.AutoSmash
     local startRadius=charge and math.min(60,math.max(radius+8,radius+math.max(closing,0)*.4)) or radius
-    if distance>startRadius or distance>radius and closing<=1 then swingLog('outside circle contact zone',sample); return end
+    if distance>startRadius or distance>radius and closing<=1 then swingLog('outside ball contact distance',sample); return end
     local button=RR.FindSwingGUI()
     if not button then swingLog('native key input unavailable',sample); return end
     local input=button.Manifest.Input
@@ -279,7 +280,7 @@ local function nativeSwing(dt)
     local ok,errorText=pcall(input._InputBegan,input,nil,nil,true)
     if not ok or not input.IsPressed then swingLog('tap rejected: '..tostring(errorText),sample,true); return end
     nativeInput,nativePressedAt=input,now
-    swingLog(charge and 'charging Swing for circle contact' or 'one short Swing tap at circle contact',sample,true)
+    swingLog(charge and 'charging Swing for ball contact' or 'one short Swing tap at ball contact',sample,true)
 end
 function RR.Release()
     if not swingEnabled() then RR.ReleaseNative() end
@@ -351,7 +352,7 @@ end
 local slowTick=0
 local function update(dt)
     if PrimeRuntime.IsShuttingDown then return end
-    RR.NeedsRuntime=S.DirectionalAim or S.AutoCurve or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
+    RR.NeedsRuntime=swingEnabled() or S.DirectionalAim or S.AutoCurve or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
     if swingEnabled() then
         local ok,err=pcall(nativeSwing,dt)
         RR.Faults.SwingInputLoop=not ok and tostring(err):sub(1,180) or nil

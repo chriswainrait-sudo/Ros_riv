@@ -292,9 +292,10 @@ function RR.WorldPacket(packet)
 end
 RR.NativeBalls=setmetatable({},{__mode='k'})
 function RR.BallPosition(ball)
+    if typeof(ball)=='Instance' and ball:IsA('BasePart') then return ball.Position end
     if type(ball)~='table' then return end
     local position=rawget(ball,'Position')
-    if typeof(position)=='Vector3' or typeof(position)=='vector' then return position end
+    if typeof(position)=='Vector3' or typeof(position)=='vector' then return Vector3.new(position.X,position.Y,position.Z) end
     local frame=rawget(ball,'_lastCFrame')
     if typeof(frame)=='CFrame' then return frame.Position end
 end
@@ -535,29 +536,29 @@ function RR.CircleSnapshot()
     return RR.Sample
 end
 function RR.Snapshot()
-    if RR.SwingEnabled and RR.SwingEnabled() then return RR.CircleSnapshot() end
-    local ball = RR.Ball()
-    local packet=RR.LatestPacket(ball)
-    if packet then
-        local age=os.clock()-packet.Time
-        local nativePosition=RR.BallPosition(ball)
-        local compatible=not nativePosition or (packet.Position-nativePosition).Magnitude<40
-        local position=nativePosition or packet.Position+packet.Velocity*math.clamp(age-.032,-.032,.05)
-        local velocity=compatible and packet.Velocity or rawget(ball,'Velocity') or packet.Velocity
-        RR.Sample={Ball=ball or packet.Ball,Position=position,Velocity=velocity,Time=packet.Time,Age=age,Source=ball and (compatible and 'state+packet' or 'native state') or 'packet',Id=packet.Id}
+    RR.StartPackets()
+    local ball=RR.Ball()
+    local position=RR.BallPosition(ball)
+    local now=os.clock()
+    if position then
+        local isPart=typeof(ball)=='Instance'
+        if isPart and (not ball.Parent or ball.Anchored or ball.Transparency>=1)
+            or not isPart and (rawget(ball,'Destroyed') or rawget(ball,'_destroyed') or rawget(ball,'Anchored') or rawget(ball,'Transparency')==1) then RR.Sample=nil;return end
+        local velocity=isPart and ball.AssemblyLinearVelocity or rawget(ball,'Velocity')
+        if typeof(velocity)~='Vector3' and typeof(velocity)~='vector' then
+            local previous=RR.Sample
+            local dt=previous and now-previous.Time or 0
+            velocity=previous and previous.Ball==ball and dt>.001 and dt<.3 and (position-previous.Position)/dt or Vector3.zero
+        end
+        RR.Sample={Ball=ball,Position=position,Velocity=Vector3.new(velocity.X,velocity.Y,velocity.Z),Time=now,Age=0,Source='ball XYZ'}
         return RR.Sample
     end
-    local nativePosition=RR.BallPosition(ball)
-    if not nativePosition then RR.Sample = nil; return end
-    local p, now = nativePosition, os.clock()
-    local sample = RR.Sample
-    local velocity = rawget(ball,'Velocity')
-    if not velocity then
-        local dt = sample and now-sample.Time or 0
-        velocity = sample and sample.Ball == ball and dt > .001 and dt < .3 and (p-sample.Position)/dt or Vector3.zero
+    local packet=RR.LatestPacket(nil)
+    if packet and packet.Space~='unresolved' and packet.WorldPosition and now-packet.Time<=.12 then
+        RR.Sample={Ball=packet.Ball,Position=packet.WorldPosition,Velocity=packet.Velocity,Time=packet.Time,Age=now-packet.Time,Source='world packet XYZ',Id=packet.Id}
+        return RR.Sample
     end
-    RR.Sample = {Ball=ball, Position=p, Velocity=Vector3.new(velocity.X,velocity.Y,velocity.Z), Time=now,Age=0,Source='state'}
-    return RR.Sample
+    RR.Sample=nil
 end
 function RR.Predict(seconds, steps)
     local sample = RR.Sample

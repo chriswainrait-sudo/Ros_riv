@@ -2,12 +2,29 @@ local S=RR.State
 local function active(id) return S[id] or S.AutoFarm and (id=='AutoParry' or id=='AutoSave' or id=='AutoServe' or id=='AutoPlay' or id=='AutoPosition' or id=='AutoRematch' or id=='AntiAFK') end
 RR.Enabled=active
 Tabs.Main:AddSection('Automation','Left')
-RR.Toggle(Tabs.Main,'AutoParry','Auto Swing',false,function(enabled)
-    if enabled then RR.NeedsRuntime=true;RR.NextScan=0 end
-    if not enabled and RR.ResetNativeSwing and not RR.SwingEnabled() then RR.ResetNativeSwing() end
-    print('[AutoSwing] '..(enabled and 'enabled' or 'disabled'))
-end)
+local function refreshSwingRadius()
+    local option=Options.ParryRadius
+    if option and option.SetDisabled then option:SetDisabled(not (S.AutoSwingV1 or S.AutoParry)) end
+end
+local function selectSwing(id,other,enabled)
+    if enabled then
+        S[other]=false
+        local option=Options[other]
+        if option and option.Value then option:SetValue(false) end
+        RR.NeedsRuntime=true
+        RR.NextScan=0
+    end
+    if RR.ResetNativeSwing then RR.ResetNativeSwing() end
+    refreshSwingRadius()
+end
+RR.Toggle(Tabs.Main,'AutoSwingV1','AutoSwing_v1',false,function(enabled) selectSwing('AutoSwingV1','AutoParry',enabled) end)
+RR.Toggle(Tabs.Main,'AutoParry','AutoSwing_v2',false,function(enabled) selectSwing('AutoParry','AutoSwingV1',enabled) end)
 RR.Slider(Tabs.Main,'ParryRadius','Auto Swing Radius',7.5,7.5,24.5,1,.5)
+refreshSwingRadius()
+function RR.AutoSwingMode()
+    if S.AutoSwingV1 then return 1 end
+    if active('AutoParry') then return 2 end
+end
 RR.Toggle(Tabs.Main,'AutoSave','Auto Save')
 RR.Toggle(Tabs.Main,'AutoCharge','Auto Charge')
 RR.Toggle(Tabs.Main,'AutoServe','Auto Serve')
@@ -201,33 +218,9 @@ local function installAim()
 end
 local nativeInput,nativeHit,nativeBall= nil,-math.huge,nil
 local nativePressedAt,nativeAttempted,nativeSawAway=0,false,false
-local nativeOutsideSince
-local function swingEnabled() return active('AutoParry') or S.PerfectRelease or S.AutoCharge or S.AutoSmash end
+local nativeOutsideSince,nativeRetryAt=nil,0
+local function swingEnabled() return RR.AutoSwingMode()~=nil or S.PerfectRelease or S.AutoCharge or S.AutoSmash end
 RR.SwingEnabled=swingEnabled
-local swingLogAt=0
-local function swingLog(reason,sample,force)
-    local now=os.clock()
-    if not force and now-swingLogAt<.5 then return end
-    swingLogAt=now
-    local root=RR.Root()
-    local distance=sample and root and (sample.Position-root.Position).Magnitude or -1
-    local velocity=sample and sample.Velocity or Vector3.zero
-    local delta=sample and root and sample.Position-root.Position
-    local closing=delta and delta.Magnitude>.001 and -delta:Dot(velocity-root.AssemblyLinearVelocity)/delta.Magnitude or 0
-    print(string.format('[AutoSwing] %s | source=%s distance=%.2f speed=%.2f closing=%.2f radius=%.2f age=%.3f packets=%d remotes=%d button=%s',
-        reason,sample and sample.Source or 'none',distance,velocity.Magnitude,closing,S.ParryRadius,sample and sample.Age or 0,RR.PacketCount or 0,RR.PacketRemoteCount or 0,tostring(RR.ValidSwingButton(RR.SwingButton))))
-    if sample and root then print(string.format('[AutoSwing] ball=(%.2f, %.2f, %.2f) player=(%.2f, %.2f, %.2f)',sample.Position.X,sample.Position.Y,sample.Position.Z,root.Position.X,root.Position.Y,root.Position.Z)) end
-    if not sample and RR.LastPacket then
-        local packet=RR.LastPacket
-        print(string.format('[AutoSwing] last packet id=%s age=%.3f raw=(%.2f, %.2f, %.2f) speed=%.2f',packet.Id,now-packet.Time,packet.Position.X,packet.Position.Y,packet.Position.Z,packet.Velocity.Magnitude))
-    end
-    if sample and sample.Source=='landing circle' then print(string.format('[AutoSwing] groundDistance=%.2f height=%.2f circleSize=%.2f innerScale=%.3f',sample.GroundDistance,sample.Height,sample.CircleSize,sample.InnerScale)) end
-    if RR.Faults.SwingInput then print('[AutoSwing] '..RR.Faults.SwingInput) end
-    if sample and sample.Id and sample.Source=='packet/unresolved' then
-        local folder=RR.BallFolders[sample.Id]
-        print('[AutoSwing] coordinate metadata: ball='..sample.Id..' game='..tostring(folder and folder:GetAttribute('GameId'))..' spawn='..tostring(folder and folder:GetAttribute('SpawnPosition')))
-    end
-end
 function RR.ReleaseNative()
     local input=nativeInput
     if input and input.IsPressed and type(input.Release)=='function' then pcall(input.Release,input) end
@@ -236,49 +229,53 @@ end
 function RR.ResetNativeSwing()
     RR.ReleaseNative()
     nativeBall,nativeAttempted,nativeSawAway=nil,false,false
-    nativeOutsideSince=nil
+    nativeOutsideSince,nativeRetryAt=nil,0
 end
 local function nativeSwing(dt)
     local now=os.clock()
-    local sample=RR.Snapshot()
+    local mode=RR.AutoSwingMode()
+    local sample=mode==1 and RR.CircleSnapshot() or mode~=1 and RR.Snapshot()
+    RR.SwingSample=sample
     local root,h=RR.Root()
     if not root or not h or h.Health<=0 then RR.ResetNativeSwing(); return end
-    local radius=math.clamp(tonumber(S.ParryRadius) or 7.5,7.5,24.5)
+    local radius=(S.AutoSwingV1 or S.AutoParry) and math.clamp(tonumber(S.ParryRadius) or 7.5,7.5,24.5) or 7.5
     local distance=sample and (sample.Position-root.Position).Magnitude
     if nativeInput and nativeInput.IsPressed then
         local charge=S.PerfectRelease or S.AutoCharge or S.AutoSmash
         if not sample or not charge and now-nativePressedAt>=.015 or charge and (distance<=radius or now-nativePressedAt>=1.2 or distance>90) then
             RR.ReleaseNative()
             nativeHit=now
-            swingLog('Swing released at ball contact',sample,true)
         end
         return
     end
-    if not sample then swingLog('waiting for real ball XYZ coordinates',nil); return end
-    if sample.Ball~=nativeBall then nativeBall,nativeAttempted,nativeOutsideSince=sample.Ball,false,nil end
+    if not sample then return end
+    local identity=sample.Id or sample.Ball
+    if identity~=nativeBall then nativeBall,nativeAttempted,nativeOutsideSince=identity,false,nil end
     if distance>=radius+8 then
         nativeOutsideSince=nativeOutsideSince or now
         if nativeAttempted and now-nativeOutsideSince>=.2 and now-nativeHit>=.6 then
             nativeAttempted=false
-            swingLog('rearmed after ball leaves contact range',sample,true)
         end
     else nativeOutsideSince=nil end
-    if nativeAttempted or now-nativeHit<.6 then swingLog('one tap already sent; waiting for exit',sample); return end
+    if nativeAttempted or now-nativeHit<.6 or now<nativeRetryAt then return end
     local delta=sample.Position-root.Position
     local velocity=sample.Velocity-root.AssemblyLinearVelocity
     local closing=distance>.01 and -delta:Dot(velocity)/distance or 0
     local charge=S.PerfectRelease or S.AutoCharge or S.AutoSmash
     local startRadius=charge and math.min(60,math.max(radius+8,radius+math.max(closing,0)*.4)) or radius
-    if distance>startRadius or distance>radius and closing<=1 then swingLog('outside ball contact distance',sample); return end
+    if distance>startRadius or distance>radius and closing<=1 then return end
     local button=RR.FindSwingGUI()
-    if not button then swingLog('native key input unavailable',sample); return end
+    if not button then return end
     local input=button.Manifest.Input
     if input.IsPressed or UserInputService:GetFocusedTextBox() then return end
-    nativeAttempted,nativeHit=true,now
+    nativeRetryAt=now+.12
     local ok,errorText=pcall(input._InputBegan,input,nil,nil,true)
-    if not ok or not input.IsPressed then swingLog('tap rejected: '..tostring(errorText),sample,true); return end
+    if not ok or not input.IsPressed then
+        RR.Faults.SwingInput=not ok and tostring(errorText):sub(1,160) or 'Swing input was not accepted.'
+        return
+    end
+    nativeAttempted,nativeHit=true,now
     nativeInput,nativePressedAt=input,now
-    swingLog(charge and 'charging Swing for ball contact' or 'one short Swing tap at ball contact',sample,true)
 end
 function RR.Release()
     if not swingEnabled() then RR.ReleaseNative() end
@@ -377,7 +374,7 @@ local function update(dt)
     local combat=active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.AutoSmash or S.Intercept or S.AutoJump
     local ballVisuals=S.BallHighlight or S.BallTrail or S.BallTrajectory or S.LandingMarker
     local sample
-    if swingEnabled() then sample=RR.Sample elseif combat or ballVisuals then sample=RR.Snapshot() else RR.Sample=nil end
+    if combat or ballVisuals then sample=RR.Snapshot() elseif swingEnabled() then sample=RR.SwingSample else RR.Sample=nil end
     if not combat then RR.Release(); return end
     local root,humanoid=RR.Root()
     if not root or not humanoid or humanoid.Health<=0 or not RR.Active() then RR.Release(); return end
@@ -407,7 +404,7 @@ local function update(dt)
     local horizon=math.clamp(S.ParryLead/1000+(LocalPlayer:GetNetworkPing() or 0),0,.2)
     local future=delta+relative*horizon
     local expected=future.Magnitude<distance
-    local parry=active('AutoParry') or S.AutoCharge or S.PerfectRelease or S.AutoSmash
+    local parry=swingEnabled()
     if hitBall==ball and now-hitAt<.22 then incoming=false end
     if S.AutoSmash or S.AutoJump then
         if incoming and distance<reach+12 and p.Y>root.Position.Y+S.SmashHeight then jump(root,humanoid,now) end
@@ -470,7 +467,7 @@ TrackRuntimeCleanup(function()
     local _,h=RR.Root()
     if RR.Moving and h then h:Move(Vector3.zero) end
 end)
-TrackRuntimeConnection(LocalPlayer.CharacterRemoving:Connect(function() RR.ResetNativeSwing(); RR.Release(); RR.Sample=nil; chargeBall=nil; RR.Moving=false end))
+TrackRuntimeConnection(LocalPlayer.CharacterRemoving:Connect(function() RR.ResetNativeSwing(); RR.Release(); RR.Sample=nil; RR.XYZSample=nil; RR.SwingSample=nil; chargeBall=nil; RR.Moving=false end))
 local queuedTeleport=false
 if LocalPlayer.OnTeleport then
     TrackRuntimeConnection(LocalPlayer.OnTeleport:Connect(function(state)

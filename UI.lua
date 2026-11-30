@@ -5406,6 +5406,14 @@ function NexusUI:CreateWindow(options)
             end
 
             local dragging = false
+            function sliderOption:SetDisabled(disabled)
+                self.Disabled=disabled==true
+                dragging=false
+                track.Active,knob.Active=not self.Disabled,not self.Disabled
+                label.TextTransparency=self.Disabled and .55 or 0
+                valueLabel.TextTransparency=self.Disabled and .55 or 0
+                frame:SetAttribute("Disabled",self.Disabled)
+            end
 
             local function setValueFromPosition(xPosition)
                 local trackStart = track.AbsolutePosition.X
@@ -5420,6 +5428,7 @@ function NexusUI:CreateWindow(options)
             end
 
             local function beginSliderDrag(input)
+                if sliderOption.Disabled then return end
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                     dragging = true
                     setValueFromPosition(input.Position.X)
@@ -5430,7 +5439,7 @@ function NexusUI:CreateWindow(options)
             table.insert(connections, knob.InputBegan:Connect(beginSliderDrag))
 
             table.insert(connections, userInputService.InputChanged:Connect(function(input)
-                if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                if dragging and not sliderOption.Disabled and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
                     setValueFromPosition(input.Position.X)
                 end
             end))
@@ -5691,12 +5700,13 @@ function NexusUI:CreateWindow(options)
         end
 
         local featureDescriptions = {
-            ["Auto Swing"] = "Returns the ball automatically when it reaches your racket.",
+            ["AutoSwing_v1"] = "Swings automatically using the ball landing circle.",
+            ["AutoSwing_v2"] = "Swings automatically when the ball reaches your character.",
             ["Auto Save"] = "Uses a save when the ball is too low for a normal return.",
             ["Auto Charge"] = "Charges your swing before releasing the shot.",
             ["Auto Serve"] = "Serves automatically when it is your turn.",
             ["Auto Ability"] = "Uses your equipped ability during play.",
-            ["Auto Swing Radius"] = "Sets the ball distance from your character that triggers Auto Swing.",
+            ["Auto Swing Radius"] = "Sets the trigger distance for the enabled AutoSwing version.",
             ["Prediction (ms)"] = "Adjusts how early automatic swings react.",
             ["Save Height"] = "Sets the height at which automatic saves are attempted.",
             ["Auto Play"] = "Automatically joins the selected match mode.",

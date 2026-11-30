@@ -291,27 +291,72 @@ function RR.WorldPacket(packet)
     return packet.Position,'unresolved'
 end
 RR.NativeBalls=setmetatable({},{__mode='k'})
+function RR.Field(object,key)
+    if type(object)=='table' then
+        local value=rawget(object,key)
+        if value~=nil then return value end
+    elseif typeof(object)~='Instance' then return end
+    local ok,value=pcall(function() return object[key] end)
+    if ok then return value end
+end
+function RR.Vector(value)
+    if typeof(value)~='Vector3' and typeof(value)~='vector' then return end
+    local x,y,z=value.X,value.Y,value.Z
+    if x~=x or y~=y or z~=z or math.abs(x)>1e6 or math.abs(y)>1e6 or math.abs(z)>1e6 then return end
+    return Vector3.new(x,y,z)
+end
+RR.RetiredBalls={}
 function RR.BallPosition(ball)
-    if typeof(ball)=='Instance' and ball:IsA('BasePart') then return ball.Position end
+    if typeof(ball)=='Instance' then
+        if ball:IsA('BasePart') and ball.Parent then return RR.Vector(ball.Position) end
+        return
+    end
     if type(ball)~='table' then return end
-    local position=rawget(ball,'Position')
-    if typeof(position)=='Vector3' or typeof(position)=='vector' then return Vector3.new(position.X,position.Y,position.Z) end
-    local frame=rawget(ball,'_lastCFrame')
-    if typeof(frame)=='CFrame' then return frame.Position end
+    local position=RR.Vector(RR.Field(ball,'Position'))
+    if position then return position end
+    local frame=RR.Field(ball,'_lastCFrame')
+    if typeof(frame)=='CFrame' then return RR.Vector(frame.Position) end
+end
+function RR.BallUsable(ball)
+    if typeof(ball)=='Instance' then return ball:IsA('BasePart') and ball.Parent~=nil and not ball.Anchored and ball.Transparency<1 end
+    if type(ball)~='table' or RR.Field(ball,'Destroyed') or RR.Field(ball,'_destroyed') or RR.Field(ball,'Anchored') then return false end
+    local id=RR.Field(ball,'Id')
+    return not (id and RR.RetiredBalls[tostring(id)] and os.clock()-RR.RetiredBalls[tostring(id)]<2)
 end
 function RR.AcceptBallPacket(action,payload)
-    if PrimeRuntime.IsShuttingDown or action~='Update' then return end
+    if PrimeRuntime.IsShuttingDown then return end
+    if action=='Destroy' then
+        local id=tostring(payload)
+        RR.RetiredBalls[id]=os.clock()
+        RR.Packets[id],RR.WorldOffsets[id]=nil,nil
+        if RR.LastPacket and RR.LastPacket.Id==id then RR.LastPacket=nil end
+        return
+    end
+    if action~='Update' then return end
     local ok,id,p,v=pcall(RR.DecodeBallPacket,payload)
-    if not ok or not id then return end
+    if not ok or not id or not RR.Vector(p) or not RR.Vector(v) then return end
+    local now=os.clock()
+    if RR.RetiredBalls[id] and now-RR.RetiredBalls[id]<.5 then return end
+    RR.RetiredBalls[id]=nil
     local packet=RR.Packets[id] or {Ball={Id=id,Radius=.5,Anchored=false,Transparency=0}}
-    packet.Id,packet.Position,packet.Velocity,packet.Time=id,p,v,os.clock()
+    packet.Id,packet.Position,packet.Velocity,packet.Time=id,p,v,now
     packet.Ball.Position,packet.Ball.Velocity=p,v
     RR.Packets[id]=packet
     RR.LastPacket=packet
     RR.PacketCount=(RR.PacketCount or 0)+1
 end
 function RR.StartPackets()
-    if RR.PacketListening then return end
+    if RR.PacketListening then
+        if RR.RefreshPacketObjects and not RR.RefreshingPackets and os.clock()>=(RR.NextPacketRefresh or 0) and (not RR.LastPacket or os.clock()-RR.LastPacket.Time>.3) then
+            RR.NextPacketRefresh=os.clock()+2
+            RR.RefreshingPackets=true
+            task.spawn(function()
+                pcall(RR.RefreshPacketObjects)
+                RR.RefreshingPackets=false
+            end)
+        end
+        return
+    end
     RR.PacketListening=true
     local seen={}
     local roots={}
@@ -337,18 +382,21 @@ function RR.StartPackets()
         if folder then for _,remote in ipairs(folder:GetDescendants()) do add(remote) end end
         local ballFolder=ReplicatedStorage:FindFirstChild('BallReplicationFolder')
         if ballFolder then metadata(ballFolder) end
-        if type(getnilinstances)=='function' then
-            local ok,objects=pcall(getnilinstances)
-            if ok and type(objects)=='table' then
-                for i,remote in ipairs(objects) do
-                    if PrimeRuntime.IsShuttingDown then return end
-                    add(remote)
-                    metadata(remote)
-                    if i%250==0 then task.wait() end
+        RR.RefreshPacketObjects=function()
+            if type(getnilinstances)=='function' then
+                local ok,objects=pcall(getnilinstances)
+                if ok and type(objects)=='table' then
+                    for i,remote in ipairs(objects) do
+                        if PrimeRuntime.IsShuttingDown then return end
+                        add(remote)
+                        metadata(remote)
+                        if i%250==0 then task.wait() end
+                    end
                 end
             end
         end
-        TrackRuntimeConnection(ReplicatedStorage.DescendantAdded:Connect(add))
+        pcall(RR.RefreshPacketObjects)
+        TrackRuntimeConnection(ReplicatedStorage.DescendantAdded:Connect(function(object) add(object); metadata(object) end))
     end)
 end
 function RR.LatestPacket(ball)
@@ -359,12 +407,12 @@ function RR.LatestPacket(ball)
     local now=os.clock()
     for id,packet in pairs(RR.Packets) do
         local age=now-packet.Time
-        if age>2 then RR.Packets[id]=nil
+        if age>2 then RR.Packets[id],RR.WorldOffsets[id]=nil,nil
         elseif age>=0 and age<=.35 then
             local world,space=RR.WorldPacket(packet)
             packet.WorldPosition,packet.Space=world,space
             local distance=(world-position).Magnitude
-            if distance<score then best,score=packet,distance end
+            if space~='unresolved' and distance<score then best,score=packet,distance end
         end
     end
     return best
@@ -389,7 +437,7 @@ function RR.ScanRuntime()
                         and (rawget(value,'serverPhysicsTime')~=nil or rawget(value,'_lastCFrame')~=nil or rawget(value,'Body')~=nil) then RR.NativeBalls[value]=true end
                     if typeof(rawget(value,'_lastCFrame'))=='CFrame' and (rawget(value,'Body')~=nil or rawget(value,'Type')~=nil) then RR.NativeBalls[value]=true end
                     if RR.ValidSwingButton(value) then RR.SwingButton=value; RR.SwingManifest=rawget(value,'Manifest') end
-                    if type(rawget(value,'ALL_BALLS'))=='table' and (rawget(value,'OnActiveBallChanged') or type(rawget(value,'CURRENT_ACTIVE_BALL'))=='table') then RR.BallService=value end
+                    if type(RR.Field(value,'ALL_BALLS'))=='table' and RR.Field(value,'OnActiveBallChanged') then RR.BallService=value end
                     local config=rawget(value,'Config')
                     if type(config)=='table' and type(rawget(value,'Input'))=='table' then
                         if rawget(config,'ButtonClass')=='SwingInputButton' and (not RR.SwingManifest or rawget(value,'Input').Enabled) then RR.SwingManifest=value end
@@ -420,20 +468,20 @@ function RR.ScanRuntime()
 end
 function RR.Ball()
     if not RR.BallService or not RR.ValidSwingButton(RR.SwingButton) then RR.ScanRuntime() end
-    local current=RR.BallService and rawget(RR.BallService,'CURRENT_ACTIVE_BALL')
-    if current then return current end
+    local current=RR.Field(RR.BallService,'CURRENT_ACTIVE_BALL')
+    if RR.BallUsable(current) and RR.BallPosition(current) then return current end
+    RR.ScanRuntime()
     local root=RR.Root()
-    local balls=RR.BallService and rawget(RR.BallService,'ALL_BALLS')
+    local balls=RR.Field(RR.BallService,'ALL_BALLS')
     local best,nearest=nil,math.huge
     local function consider(ball)
+        if not root or not RR.BallUsable(ball) then return end
         local position=RR.BallPosition(ball)
-        if not root or not position or rawget(ball,'Destroyed') or rawget(ball,'_destroyed') or rawget(ball,'Transparency')==1 then return end
+        if not position then return end
         local distance=(position-root.Position).Magnitude
         if distance<nearest then best,nearest=ball,distance end
     end
-    if root and type(balls)=='table' then
-        for _,ball in pairs(balls) do consider(ball) end
-    end
+    if type(balls)=='table' then for _,ball in pairs(balls) do consider(ball) end end
     for ball in pairs(RR.NativeBalls) do consider(ball) end
     return best
 end
@@ -494,8 +542,8 @@ function RR.CircleSnapshot()
     if not root or not fx then RR.Sample=nil; return end
     local now=os.clock()
     if now>=(RR.NextCircleSearch or 0) then
-        RR.NextCircleSearch=now+.3
-        for _,part in ipairs(fx:GetChildren()) do
+        RR.NextCircleSearch=now+.1
+        for _,part in ipairs(fx:GetDescendants()) do
             if part:IsA('BasePart') and part.Name~='PlayerRadiusPart' then
                 local gui=part:FindFirstChild('SurfaceGui')
                 local a1=part:FindFirstChild('A1')
@@ -510,7 +558,7 @@ function RR.CircleSnapshot()
     end
     local selected,score=nil,math.huge
     for part,ball in pairs(RR.CircleParts) do
-        if part.Parent==fx then
+        if part.Parent and part:IsDescendantOf(fx) then
             local gui=part:FindFirstChild('SurfaceGui')
             local a1=part:FindFirstChild('A1')
             local label=gui and gui:FindFirstChild('ShadowLabel')
@@ -532,7 +580,7 @@ function RR.CircleSnapshot()
     local ground=selected.Part.Position
     local delta=ground-root.Position
     RR.Sample={Ball=selected.Ball,Id=selected.Ball.Id,Position=selected.Position,Velocity=velocity,Time=now,Age=0,Source='landing circle',Height=selected.Height,
-        GroundDistance=Vector3.new(delta.X,0,delta.Z).Magnitude,CircleSize=selected.Part.Size.X,InnerScale=selected.Frame.Size.X.Scale}
+        GroundDistance=Vector3.new(delta.X,0,delta.Z).Magnitude,CircleSize=selected.Part.Size.X,InnerScale=selected.Frame and selected.Frame.Size.X.Scale or 0}
     return RR.Sample
 end
 function RR.Snapshot()
@@ -540,22 +588,27 @@ function RR.Snapshot()
     local ball=RR.Ball()
     local position=RR.BallPosition(ball)
     local now=os.clock()
-    if position then
-        local isPart=typeof(ball)=='Instance'
-        if isPart and (not ball.Parent or ball.Anchored or ball.Transparency>=1)
-            or not isPart and (rawget(ball,'Destroyed') or rawget(ball,'_destroyed') or rawget(ball,'Anchored') or rawget(ball,'Transparency')==1) then RR.Sample=nil;return end
-        local velocity=isPart and ball.AssemblyLinearVelocity or rawget(ball,'Velocity')
-        if typeof(velocity)~='Vector3' and typeof(velocity)~='vector' then
-            local previous=RR.Sample
+    if position and RR.BallUsable(ball) then
+        local velocity=RR.Vector(RR.Field(ball,typeof(ball)=='Instance' and 'AssemblyLinearVelocity' or 'Velocity'))
+        if not velocity then
+            local previous=RR.XYZSample
             local dt=previous and now-previous.Time or 0
             velocity=previous and previous.Ball==ball and dt>.001 and dt<.3 and (position-previous.Position)/dt or Vector3.zero
         end
-        RR.Sample={Ball=ball,Position=position,Velocity=Vector3.new(velocity.X,velocity.Y,velocity.Z),Time=now,Age=0,Source='ball XYZ'}
+        local id=RR.Field(ball,'Id')
+        RR.Sample={Ball=ball,Position=position,Velocity=velocity,Time=now,Age=0,Source='ball XYZ',Id=id and tostring(id)}
+        RR.XYZSample=RR.Sample
         return RR.Sample
     end
+    RR.UpdateWorldProbe()
     local packet=RR.LatestPacket(nil)
-    if packet and packet.Space~='unresolved' and packet.WorldPosition and now-packet.Time<=.12 then
-        RR.Sample={Ball=packet.Ball,Position=packet.WorldPosition,Velocity=packet.Velocity,Time=packet.Time,Age=now-packet.Time,Source='world packet XYZ',Id=packet.Id}
+    if packet and packet.Space~='unresolved' and packet.WorldPosition and now-packet.Time<=.35 then
+        local age=math.max(0,now-packet.Time)
+        local probe=RR.ProbeSample
+        local rendered=probe and probe.Id==packet.Id and now-probe.Time<.1
+        local p=rendered and probe.Position or packet.WorldPosition+packet.Velocity*math.clamp(age-.032,0,.08)
+        RR.Sample={Ball=packet.Ball,Position=p,Velocity=packet.Velocity,Time=packet.Time,Age=age,Source=rendered and 'rendered ball XYZ' or 'world packet XYZ',Id=packet.Id}
+        RR.XYZSample=RR.Sample
         return RR.Sample
     end
     RR.Sample=nil

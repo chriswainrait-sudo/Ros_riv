@@ -5711,7 +5711,7 @@ function NexusUI:CreateWindow(options)
             ["Auto Serve"] = "Serves automatically when it is your turn.",
             ["Auto Ability"] = "Uses your equipped ability during play.",
             ["Auto Swing Radius"] = "Sets the trigger distance for the enabled AutoSwing version.",
-            ["Instant Dash To Ball"] = "Quickly dashes to the ball circle on your side of the court.",
+            ["Instant Dash To Ball"] = "Automatically uses a normal dash toward where the ball is predicted to land.",
             ["Prediction (ms)"] = "Adjusts how early automatic swings react.",
             ["Save Height"] = "Sets the height at which automatic saves are attempted.",
             ["Auto Play"] = "Automatically joins the selected match mode.",

@@ -21,6 +21,10 @@ RR.Toggle(Tabs.Main,'AutoSwingV1','AutoSwing_v1',false,function(enabled) selectS
 RR.Toggle(Tabs.Main,'AutoParry','AutoSwing_v2',false,function(enabled) selectSwing('AutoParry','AutoSwingV1',enabled) end)
 RR.Slider(Tabs.Main,'ParryRadius','Auto Swing Radius',7.5,7.5,24.5,1,.5)
 refreshSwingRadius()
+RR.Toggle(Tabs.Main,'InstantDashToBall','Instant Dash To Ball',false,function(enabled)
+    if enabled then RR.NeedsRuntime=true;RR.NextScan=0
+    elseif RR.StopLandingDash then RR.StopLandingDash() end
+end)
 function RR.AutoSwingMode()
     if S.AutoSwingV1 then return 1 end
     if active('AutoParry') then return 2 end
@@ -228,13 +232,14 @@ function RR.ReleaseNative()
 end
 function RR.ResetNativeSwing()
     RR.ReleaseNative()
+    if RR.ClearSwingMotion then RR.ClearSwingMotion() end
     nativeBall,nativeAttempted,nativeSawAway=nil,false,false
     nativeOutsideSince,nativeRetryAt=nil,0
 end
 local function nativeSwing(dt)
     local now=os.clock()
     local mode=RR.AutoSwingMode()
-    local sample=mode==1 and RR.CircleSnapshot() or mode~=1 and RR.Snapshot()
+    local sample=mode==1 and RR.CircleSnapshot() or mode==2 and RR.SwingSnapshot() or mode~=1 and mode~=2 and RR.Snapshot()
     RR.SwingSample=sample
     local root,h=RR.Root()
     if not root or not h or h.Health<=0 then RR.ResetNativeSwing(); return end
@@ -249,7 +254,7 @@ local function nativeSwing(dt)
         return
     end
     if not sample then return end
-    local identity=sample.Id or sample.Ball
+    local identity=mode==2 and sample.Ball or sample.Id or sample.Ball
     if identity~=nativeBall then nativeBall,nativeAttempted,nativeOutsideSince=identity,false,nil end
     if distance>=radius+8 then
         nativeOutsideSince=nativeOutsideSince or now
@@ -302,12 +307,126 @@ local function jump(root,humanoid,now)
     humanoid.Jump=true
 end
 local function dash(now)
-    if now-lastDash<.8 then return end
+    if RR.LandingDashJob or now-lastDash<.8 then return end
     local control=RR.Control()
     local actions=RR.Get('ReplicatedStorage.Actions')
     if not control or not control.Movement or not actions then return end
     if control.Movement:GetCanDash() then lastDash=now; actions.USE_DASH:Fire() end
 end
+local landingObservation,landingReady=nil,true
+local landingAttempt=0
+local function restoreLandingFields(job)
+    if not job or not job.OldDistance then return end
+    if job.Movement.DashDistance==job.TempDistance then job.Movement.DashDistance=job.OldDistance end
+    job.OldDistance=nil
+end
+function RR.StopLandingDash()
+    local job=RR.LandingDashJob
+    RR.LandingDashJob=nil
+    if not job then return end
+    restoreLandingFields(job)
+    if job.Input and job.Input.IsPressed then pcall(job.Input.Release,job.Input) end
+    if job.Started and job.Movement._dashId==job.Id then
+        local body=job.Movement.BodyVel
+        if body and body.Parent then body.Velocity,body.MaxForce=Vector3.zero,Vector3.zero end
+        if job.Root.Parent then
+            local velocity=job.Root.AssemblyLinearVelocity
+            job.Root.AssemblyLinearVelocity=Vector3.new(0,velocity.Y,0)
+        end
+    end
+    if job.Humanoid.Parent then job.Humanoid:Move(Vector3.zero,false) end
+end
+local function landingTarget(ground,root,floor)
+    if not ground or not floor or not floor.Parent then return end
+    local point=floor.CFrame:PointToObjectSpace(ground)
+    local here=floor.CFrame:PointToObjectSpace(root.Position)
+    local sign=here.Z>=0 and 1 or -1
+    if math.abs(point.X)>floor.Size.X*.5-2 or math.abs(point.Z)>floor.Size.Z*.5-2 or point.Z*sign<2 then return end
+    return Vector3.new(ground.X,root.Position.Y,ground.Z)
+end
+local function updateLandingDash(now)
+    if not S.InstantDashToBall or not RR.Active() or RR.Value('PLAYER_SERVE_STATE') or S.Fly then
+        RR.StopLandingDash();landingObservation,landingReady=nil,true;return
+    end
+    if RR.LandingDashJob then return end
+    local root,humanoid=RR.Root()
+    if not root or not humanoid or humanoid.Health<=0 or UserInputService:GetFocusedTextBox() then return end
+    local sample=RR.CircleSnapshot(true)
+    if not sample then landingObservation,landingReady=nil,true;return end
+    local previous=landingObservation
+    local dt=previous and previous.Ball==sample.Ball and now-previous.Time or 0
+    local velocity=dt>.003 and dt<.25 and (sample.Position-previous.Position)/dt or sample.Velocity
+    landingObservation={Ball=sample.Ball,Position=sample.Position,Time=now}
+    if not previous or previous.Ball~=sample.Ball or velocity.Y>1 then landingReady=true end
+    local floor=RR.Floor()
+    local target=landingTarget(sample.GroundPosition,root,floor)
+    if not target then landingReady=true;return end
+    if not landingReady or velocity.Y>=-.1 or sample.Height<2 or sample.Height>120 or now-landingAttempt<.2 then return end
+    local delta=target-root.Position
+    local distance=delta.Magnitude
+    if distance<=2.5 or distance>100 then return end
+    local control=RR.Control()
+    local movement=control and control.Movement
+    local input=RR.FindDashInput()
+    if not movement or movement.RootPart~=root or not input or not input.Enabled or input.IsPressed
+        or type(movement.GetCanDash)~='function' or not movement:GetCanDash() or movement.DashDirection then return end
+    local hit=Workspace:Blockcast(root.CFrame,root.Size,delta,movement.CharacterParams)
+    if hit and hit.Instance and hit.Instance.Anchored and hit.Instance.CanCollide then return end
+    landingAttempt=now
+    local direction=delta.Unit
+    humanoid:Move(direction,false)
+    root.CFrame=CFrame.lookAt(root.Position,target)
+    local duration=math.clamp(distance/1000,.065,.1)
+    local job={Movement=movement,Root=root,Humanoid=humanoid,Character=LocalPlayer.Character,Team=LocalPlayer.Team,Floor=floor,
+        Marker=sample.Marker,Target=target,BeforeId=movement._dashId,Requested=now,Duration=duration,Input=input,
+        OldDistance=movement.DashDistance,TempDistance=distance/.6}
+    RR.LandingDashJob=job
+    movement.DashDistance=job.TempDistance
+    local ok,failure=pcall(input._InputBegan,input,nil,nil,true)
+    local accepted=ok and input.IsPressed
+    if input.IsPressed then pcall(input.Release,input) end
+    if not accepted then
+        RR.Faults.LandingDash=not ok and tostring(failure):sub(1,160) or 'Waiting for the Dash button.'
+        RR.StopLandingDash()
+    else RR.Faults.LandingDash=nil end
+end
+local function stepLandingDash(dt)
+    local job=RR.LandingDashJob
+    if not job then return end
+    local now=os.clock()
+    local root,humanoid=RR.Root()
+    if not S.InstantDashToBall or not RR.Active() or RR.Value('PLAYER_SERVE_STATE') or root~=job.Root or humanoid~=job.Humanoid
+        or not root.Parent or humanoid.Health<=0 or LocalPlayer.Character~=job.Character or LocalPlayer.Team~=job.Team
+        or RR.Floor()~=job.Floor or not job.Marker or not job.Marker.Parent then RR.StopLandingDash();return end
+    local movement=job.Movement
+    if not job.Started then
+        if movement._dashId==job.BeforeId then
+            if now-job.Requested>.15 then RR.Faults.LandingDash='Dash button did not start a dash.';RR.StopLandingDash() end
+            return
+        end
+        job.Started,job.Id,job.Ends=true,movement._dashId,now+job.Duration
+        lastDash=now
+        landingReady=false
+        restoreLandingFields(job)
+    end
+    local body=movement.BodyVel
+    if movement._dashId~=job.Id or not movement.DashDirection or not body or not body.Parent then RR.StopLandingDash();return end
+    local target=landingTarget(job.Marker.Position,root,job.Floor)
+    if not target then RR.StopLandingDash();return end
+    job.Target=target
+    local delta=target-root.Position
+    if delta.Magnitude<=1.5 or now>job.Ends+.04 then RR.StopLandingDash();return end
+    local remaining=math.max(job.Ends-now,math.clamp(dt or 1/60,1/240,.04))
+    local velocity=delta/remaining
+    if velocity.Magnitude>1200 then velocity=velocity.Unit*1200 end
+    humanoid:Move(delta.Unit,false)
+    body.Velocity=Vector3.new(velocity.X,root.AssemblyLinearVelocity.Y,velocity.Z)
+end
+TrackRuntimeConnection(RunService.PreSimulation:Connect(function(dt)
+    local ok,failure=pcall(stepLandingDash,dt)
+    if not ok then RR.Faults.LandingDash=tostring(failure):sub(1,160);RR.StopLandingDash() end
+end))
+TrackRuntimeCleanup(RR.StopLandingDash)
 local function queueMatch()
     if queueBusy or os.clock()-lastQueue<20 then return end
     local search=RR.Value('MATCHMAKING_SEARCHING')
@@ -347,12 +466,13 @@ end
 local slowTick=0
 local function update(dt)
     if PrimeRuntime.IsShuttingDown then return end
-    RR.NeedsRuntime=swingEnabled() or S.DirectionalAim or S.AutoCurve or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
+    RR.NeedsRuntime=S.InstantDashToBall or swingEnabled() or S.DirectionalAim or S.AutoCurve or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
     if swingEnabled() then
         local ok,err=pcall(nativeSwing,dt)
         RR.Faults.SwingInputLoop=not ok and tostring(err):sub(1,180) or nil
     else RR.ReleaseNative() end
     local now=os.clock()
+    updateLandingDash(now)
     slowTick+=dt
     if slowTick>=1 then
         slowTick=0
@@ -430,7 +550,7 @@ local function update(dt)
             end
         end
     end
-    if (active('AutoPosition') or S.Intercept) and floor and incoming and now-lastMove>.09 and now>(RR.ManualUntil or 0) then
+    if not RR.LandingDashJob and (active('AutoPosition') or S.Intercept) and floor and incoming and now-lastMove>.09 and now>(RR.ManualUntil or 0) then
         local predicted=p+v*(S.Intercept and S.InterceptLead or .18)
         if RR.PredictedPoints then
             for _,point in ipairs(RR.PredictedPoints) do if point.Y<=root.Position.Y+4 then predicted=point; break end end
@@ -467,7 +587,7 @@ TrackRuntimeCleanup(function()
     local _,h=RR.Root()
     if RR.Moving and h then h:Move(Vector3.zero) end
 end)
-TrackRuntimeConnection(LocalPlayer.CharacterRemoving:Connect(function() RR.ResetNativeSwing(); RR.Release(); RR.Sample=nil; RR.XYZSample=nil; RR.SwingSample=nil; chargeBall=nil; RR.Moving=false end))
+TrackRuntimeConnection(LocalPlayer.CharacterRemoving:Connect(function() RR.StopLandingDash(); RR.ResetNativeSwing(); RR.Release(); RR.Sample=nil; RR.XYZSample=nil; RR.SwingSample=nil; chargeBall=nil; RR.Moving=false end))
 local queuedTeleport=false
 if LocalPlayer.OnTeleport then
     TrackRuntimeConnection(LocalPlayer.OnTeleport:Connect(function(state)

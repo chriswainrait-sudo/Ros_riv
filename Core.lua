@@ -151,31 +151,56 @@ function RR.ValidDashButton(button)
     end)
     return ok and valid==true
 end
-function RR.FindDashInput()
-    if RR.ValidDashButton(RR.DashButton) then return RR.DashButton.Manifest.Input end
-    local manifest=RR.DashManifest
-    local input=type(manifest)=='table' and manifest.Input
-    local config=type(manifest)=='table' and manifest.Config
-    if type(config)=='table' and config.ButtonClass=='DashInputButton' and type(input)=='table'
-        and type(input._InputBegan)=='function' and type(input.Release)=='function' then return input end
-    RR.ScanRuntime()
+function RR.ValidInput(input)
+    return type(input)=='table' and type(input._InputBegan)=='function' and type(input.Release)=='function'
+        and type(input.IsPressed)=='boolean'
 end
-function RR.FindSwingGUI()
-    if RR.ValidSwingButton(RR.SwingButton) and rawget(RR.SwingButton,'VirtualKey') then return RR.SwingButton end
-    if os.clock()<(RR.NextGuiSearch or 0) then return end
-    RR.NextGuiSearch=os.clock()+1
+function RR.ButtonInput(name)
     local gui=LocalPlayer:FindFirstChildOfClass('PlayerGui')
-    local inputs=gui and gui:FindFirstChild('INPUT_BUTTONS')
-    if not inputs then RR.Faults.SwingInput='Waiting for game input UI.'; return end
+    local buttons=gui and gui:FindFirstChild('INPUT_BUTTONS')
+    if not buttons or type(getconnections)~='function' then return end
+    local read=getupvalues or debug and debug.getupvalues
+    local one=debug and debug.getupvalue
+    if type(read)~='function' and type(one)~='function' then return end
+    for _,node in ipairs(buttons:GetDescendants()) do
+        if node.Name==name..'_Button' then
+            local ok,connections=pcall(getconnections,node.InputBegan)
+            if ok and type(connections)=='table' then
+                for _,connection in ipairs(connections) do
+                    local worked,callback=pcall(function() return connection.Function end)
+                    if worked and type(callback)=='function' then
+                        local values={}
+                        if type(read)=='function' then
+                            local found,result=pcall(read,callback)
+                            if found and type(result)=='table' then values=result end
+                        else
+                            for index=1,16 do
+                                local found,value,second=pcall(one,callback,index)
+                                if not found or value==nil then break end
+                                values[index]=second~=nil and second or value
+                            end
+                        end
+                        for _,value in pairs(values) do
+                            if type(value)=='table' then
+                                local input=rawget(value,'Parent') or rawget(value,'Input') or value
+                                if RR.ValidInput(input) then return input,node end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+function RR.KeyButton(name,key)
+    local gui=LocalPlayer:FindFirstChildOfClass('PlayerGui')
+    local buttons=gui and gui:FindFirstChild('INPUT_BUTTONS')
+    if not buttons then return end
     local ok,manager=pcall(game.GetService,game,'VirtualInputManager')
     if not ok then manager=nil end
-    if not manager and not (type(keypress)=='function' and type(keyrelease)=='function') then
-        RR.Faults.SwingInput='Native key input is unavailable.'
-        return
-    end
-    local key=Enum.KeyCode.F
-    for _,node in ipairs(inputs:GetDescendants()) do
-        if node.Name=='Swing_Button' then
+    if not manager and not (type(keypress)=='function' and type(keyrelease)=='function') then return end
+    for _,node in ipairs(buttons:GetDescendants()) do
+        if node.Name==name..'_Button' then
             local frame=node:FindFirstChild('KeybindFrame')
             local keyboard=frame and frame:FindFirstChild('Keyboard')
             local label=keyboard and keyboard:FindFirstChild('TextLabel')
@@ -183,36 +208,62 @@ function RR.FindSwingGUI()
                 local found,value=pcall(function() return Enum.KeyCode[label.Text] end)
                 if found and value and value~=Enum.KeyCode.Unknown then key=value end
             end
-            break
         end
     end
     local input={Enabled=true,IsPressed=false}
     local route
     function input:_InputBegan()
         if self.IsPressed or UserInputService:GetFocusedTextBox() then return end
-        local worked,failure=false,nil
-        if manager then worked,failure=pcall(manager.SendKeyEvent,manager,true,key,false,game) end
+        local worked=false
+        if manager then worked=pcall(manager.SendKeyEvent,manager,true,key,false,game) end
         if worked then route='native key'
-        elseif key==Enum.KeyCode.F and type(keypress)=='function' and type(keyrelease)=='function' then
-            worked,failure=pcall(keypress,0x46)
+        elseif type(keypress)=='function' and type(keyrelease)=='function' and key.Value>=65 and key.Value<=122 then
+            worked=pcall(keypress,key.Value>=97 and key.Value-32 or key.Value)
             if worked then route='key input' end
         end
-        if not worked then RR.Faults.SwingInput='Key press failed: '..tostring(failure); return end
-        self.IsPressed=true
-        RR.InputRoute=route
-        RR.Faults.SwingInput=nil
+        if worked then self.IsPressed=true;RR.InputRoute=route end
     end
     function input:Release()
         if not self.IsPressed then return end
-        local worked,failure
-        if route=='native key' then worked,failure=pcall(manager.SendKeyEvent,manager,false,key,false,game)
-        else worked,failure=pcall(keyrelease,0x46) end
-        if worked then self.IsPressed=false else RR.Faults.SwingInput='Key release failed: '..tostring(failure) end
+        local worked
+        if route=='native key' then worked=pcall(manager.SendKeyEvent,manager,false,key,false,game)
+        else worked=pcall(keyrelease,key.Value>=97 and key.Value-32 or key.Value) end
+        if worked then self.IsPressed=false end
     end
-    RR.SwingButton={VirtualKey=true,Object=inputs,Manifest={Config={ButtonClass='SwingInputButton'},Input=input},Route='native key'}
-    RR.SwingManifest=RR.SwingButton.Manifest
-    RR.Faults.SwingInput=nil
-    return RR.SwingButton
+    return {VirtualKey=true,Object=buttons,Manifest={Config={ButtonClass=name..'InputButton'},Input=input}}
+end
+function RR.FindActionButton(name,key)
+    local cached=RR[name..'Button']
+    local valid=name=='Dash' and RR.ValidDashButton or RR.ValidSwingButton
+    if valid(cached) and not cached.VirtualKey and cached.Manifest.Input.Enabled then return cached end
+    local input,node=RR.ButtonInput(name)
+    if input then
+        local button={Object=node,Manifest={Config={ButtonClass=name..'InputButton'},Input=input}}
+        RR[name..'Button']=button
+        return button
+    end
+    local manifest=RR[name..'Manifest']
+    if type(manifest)=='table' and RR.ValidInput(manifest.Input) and manifest.Input.Enabled then
+        return {Manifest=manifest}
+    end
+    if valid(cached) then return cached end
+    local button=RR.KeyButton(name,key)
+    if button then RR[name..'Button']=button;return button end
+    RR.ScanRuntime()
+end
+function RR.FindDashInput()
+    local button=RR.FindActionButton('Dash',Enum.KeyCode.Q)
+    return button and button.Manifest.Input
+end
+function RR.FindSwingGUI()
+    return RR.FindActionButton('Swing',Enum.KeyCode.F)
+end
+function RR.FindMovement()
+    local root=RR.Root()
+    local control=RR.Control()
+    local movement=control and control.Movement or RR.NativeMovement
+    if movement and movement.RootPart==root then return movement end
+    RR.ScanRuntime()
 end
 function RR.DecodeBallPacket(payload)
     if typeof(payload)~='buffer' or buffer.len(payload)~=35 then return end
@@ -352,7 +403,6 @@ function RR.AcceptBallPacket(action,payload)
         local id=tostring(payload)
         RR.RetiredBalls[id]=os.clock()
         RR.Packets[id],RR.WorldOffsets[id]=nil,nil
-        if RR.SwingMotion and RR.SwingMotion.Id==id then RR.SwingMotion=nil end
         if RR.LastPacket and RR.LastPacket.Id==id then RR.LastPacket=nil end
         return
     end
@@ -476,6 +526,7 @@ function RR.ScanRuntime()
                         if rawget(config,'ButtonClass')=='SetInputButton' then RR.SetManifest=value end
                         if rawget(config,'ButtonClass')=='DashInputButton' then RR.DashManifest=value end
                     end
+                    if RR.Field(value,'RootPart')==RR.Root() and type(RR.Field(value,'GetCanDash'))=='function' and RR.Field(value,'BodyVel') then RR.NativeMovement=value end
                     local moves=rawget(value,'Moves')
                     if type(moves)=='table' and type(rawget(moves,'Swing'))=='table' and type(rawget(moves,'Set'))=='table' and rawget(value,'Lock') then RR.NativeRacket=value end
                     if rawget(value,'Owner')==LocalPlayer and type(rawget(value,'Inventory'))=='table' and type(rawget(value,'Movement'))=='table' then RR.NativeControl=value end
@@ -523,8 +574,25 @@ function RR.Court()
     return handler and handler.CurrentCourt
 end
 function RR.Floor()
-    local court = RR.Court()
-    return court and court.Map and court.Map:FindFirstChild('OccludeFloor')
+    local court=RR.Court()
+    local map=court and court.Map
+    local floor=map and map:FindFirstChild('OccludeFloor')
+    if floor then return floor end
+    local root=RR.Root()
+    local courts=Workspace:FindFirstChild('Courts')
+    if not root or not courts then return end
+    local nearest,score=nil,math.huge
+    for _,candidate in ipairs(courts:GetChildren()) do
+        local arena=candidate:FindFirstChild('Map')
+        local part=arena and arena:FindFirstChild('OccludeFloor')
+        if part and part:IsA('BasePart') then
+            local point=part.CFrame:PointToObjectSpace(root.Position)
+            if math.abs(point.X)<=part.Size.X*.5 and math.abs(point.Z)<=part.Size.Z*.5 and math.abs(point.Y)<40 and math.abs(point.Y)<score then
+                nearest,score=part,math.abs(point.Y)
+            end
+        end
+    end
+    return nearest
 end
 function RR.Reach()
     return 12
@@ -598,8 +666,8 @@ function RR.CircleSnapshot(peek)
             if gui and gui.Enabled and a1 and label and label.Visible and label.ImageTransparency<1 then
                 local position=a1.WorldPosition
                 local distance=(position-root.Position).Magnitude
-                if distance<score and a1.Position.Y>=0 and a1.Position.Y<300 then
-                    selected={Part=part,Ball=ball,Position=position,Height=a1.Position.Y,Frame=gui:FindFirstChild('HeightFrame')}
+                if RR.Vector(position) and distance<score and (position-part.Position).Magnitude<300 then
+                    selected={Part=part,Ball=ball,Position=position,Height=math.max(0,position.Y-part.Position.Y),Frame=gui:FindFirstChild('HeightFrame')}
                     score=distance
                 end
             end
@@ -647,111 +715,21 @@ function RR.Snapshot()
     end
     RR.Sample=nil
 end
-function RR.SwingPosition(ball)
-    if typeof(ball)=='Instance' and ball:IsA('BasePart') then return ball.Position end
-    if type(ball)~='table' then return end
-    local position=rawget(ball,'Position')
-    if typeof(position)=='Vector3' or typeof(position)=='vector' then return Vector3.new(position.X,position.Y,position.Z) end
-    local frame=rawget(ball,'_lastCFrame')
-    if typeof(frame)=='CFrame' then return frame.Position end
-end
-function RR.SwingBall()
-    if not RR.BallService or not RR.ValidSwingButton(RR.SwingButton) then RR.ScanRuntime() end
-    local current=RR.BallService and rawget(RR.BallService,'CURRENT_ACTIVE_BALL')
-    if current then return current end
-    local root=RR.Root()
-    local balls=RR.BallService and rawget(RR.BallService,'ALL_BALLS')
-    local best,nearest=nil,math.huge
-    local function consider(ball)
-        local position=RR.SwingPosition(ball)
-        if not root or not position or rawget(ball,'Destroyed') or rawget(ball,'_destroyed') or rawget(ball,'Transparency')==1 then return end
-        local distance=(position-root.Position).Magnitude
-        if distance<nearest then best,nearest=ball,distance end
-    end
-    if root and type(balls)=='table' then
-        for _,ball in pairs(balls) do consider(ball) end
-    end
-    for ball in pairs(RR.NativeBalls) do consider(ball) end
-    return best
-end
-RR.SwingMotion=nil
-function RR.ClearSwingMotion()
-    RR.SwingMotion=nil
-end
-function RR.SwingPrediction(motion,now)
-    local age=math.max(0,now-motion.Time)
-    if age>.55 then return end
-    local acceleration=(motion.Acceleration or Vector3.zero)*math.clamp(1-age/.16,0,1)
-    return {Ball=motion.Ball,Id=motion.Id,Position=motion.Position+motion.Velocity*age+acceleration*(.5*age*age),
-        Velocity=motion.Velocity+acceleration*age,Time=motion.Time,Age=age,Source=age>.001 and 'ball XYZ/predicted' or 'ball XYZ'}
-end
-function RR.SwingSnapshot()
-    RR.StartPackets()
+function RR.ShadowSnapshot()
+    local sample=RR.CircleSnapshot(true)
+    if not sample then RR.ShadowMotion=nil;return end
+    local previous=RR.ShadowMotion
     local now=os.clock()
-    local ball=RR.SwingBall()
-    local position=RR.SwingPosition(ball)
-    local previous=RR.SwingMotion
-    if position then
-        local isPart=typeof(ball)=='Instance'
-        local invalid=isPart and (not ball.Parent or ball.Anchored or ball.Transparency>=1)
-            or not isPart and (rawget(ball,'Destroyed') or rawget(ball,'_destroyed') or rawget(ball,'Anchored') or rawget(ball,'Transparency')==1)
-        if invalid then RR.SwingMotion=nil;RR.Sample=nil;return end
-        local velocity=isPart and ball.AssemblyLinearVelocity or rawget(ball,'Velocity')
-        local stamp=not isPart and rawget(ball,'serverPhysicsTime')
-        local same=previous and previous.Ball==ball
-        local dt=same and now-previous.Time or 0
-        if typeof(velocity)~='Vector3' and typeof(velocity)~='vector' then
-            velocity=same and dt>.001 and dt<.3 and (position-previous.Position)/dt or Vector3.zero
-        end
-        velocity=RR.Vector(velocity)
-        position=RR.Vector(position)
-        if not velocity or not position then RR.SwingMotion=nil;RR.Sample=nil;return end
-        local changed=not same or (position-previous.Position).Magnitude>.0001 or stamp~=previous.Stamp
-            or (velocity-previous.Velocity).Magnitude>.0001
-        if changed then
-            local acceleration=Vector3.zero
-            if same and dt>.003 and dt<.12 then
-                local a=(velocity-previous.Velocity)/dt
-                if a.Magnitude<=6000 then acceleration=(previous.Acceleration or Vector3.zero):Lerp(a,.55) end
-            end
-            local id=type(ball)=='table' and rawget(ball,'Id')
-            previous={Ball=ball,Id=id and tostring(id),Position=position,Velocity=velocity,Acceleration=acceleration,Time=now,Stamp=stamp}
-            RR.SwingMotion=previous
-        elseif velocity.Magnitude<.01 then
-            previous.Time=now
-        end
-        local sample=RR.SwingPrediction(previous,now)
-        if sample then RR.Sample=sample;return sample end
+    local dt=previous and previous.Marker==sample.Marker and now-previous.Time or 0
+    if previous and previous.Marker==sample.Marker and dt>=0 and dt<.003 then
+        sample.Velocity=previous.Velocity
+    else
+        sample.Velocity=previous and previous.Marker==sample.Marker and dt>.003 and dt<.25
+            and (sample.Position-previous.Position)/dt or Vector3.zero
+        RR.ShadowMotion={Marker=sample.Marker,Position=sample.Position,Velocity=sample.Velocity,Time=now}
     end
-    local selected,nearest=nil,math.huge
-    local root=RR.Root()
-    if root then
-        for id,packet in pairs(RR.Packets) do
-            local age=now-packet.Time
-            if age>=0 and age<=.55 and (not ball or type(ball)=='table' and tostring(rawget(ball,'Id'))==id) then
-                local world,space=RR.WorldPacket(packet)
-                if space~='unresolved' and RR.Vector(world) then
-                    local prediction=world+packet.Velocity*age
-                    local distance=(prediction-root.Position).Magnitude
-                    if distance<nearest then selected,nearest={Packet=packet,Position=world},distance end
-                end
-            end
-        end
-    end
-    if selected then
-        local packet=selected.Packet
-        if not previous or previous.Id~=packet.Id or packet.Time>previous.Time then
-            previous={Ball=previous and previous.Id==packet.Id and previous.Ball or packet.Ball,Id=packet.Id,
-                Position=selected.Position,Velocity=packet.Velocity,Acceleration=packet.Acceleration or Vector3.zero,Time=packet.Time}
-            RR.SwingMotion=previous
-        end
-    end
-    if previous then
-        if type(previous.Ball)=='table' and (rawget(previous.Ball,'Destroyed') or rawget(previous.Ball,'_destroyed')) then RR.SwingMotion=nil;RR.Sample=nil;return end
-        local sample=RR.SwingPrediction(previous,now)
-        if sample then RR.Sample=sample;return sample end
-    end
-    RR.Sample=nil
+    sample.Source='shadow XYZ'
+    return sample
 end
 function RR.Predict(seconds, steps)
     local sample = RR.Sample

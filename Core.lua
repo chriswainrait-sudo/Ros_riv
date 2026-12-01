@@ -731,6 +731,79 @@ function RR.ShadowSnapshot()
     sample.Source='shadow XYZ'
     return sample
 end
+function RR.LandingPrediction(sample,floor)
+    if not sample or not floor then return end
+    local now=os.clock()
+    local cached=RR.LandingForecast
+    if cached and cached.Marker==sample.Marker and cached.Floor==floor and now-cached.Time<.06
+        and (cached.Velocity-sample.Velocity).Magnitude<12 then return cached.Position,math.max(0,cached.FlightTime-(now-cached.Time)) end
+    local selected,nearest=nil,9
+    local function consider(ball)
+        local position=RR.BallPosition(ball)
+        if not position or not RR.BallUsable(ball) then return end
+        local distance=(position-sample.Position).Magnitude
+        if distance<nearest then selected,nearest=ball,distance end
+    end
+    local service=RR.BallService
+    if service then
+        consider(RR.Field(service,'CURRENT_ACTIVE_BALL'))
+        local balls=RR.Field(service,'ALL_BALLS')
+        if type(balls)=='table' then for _,ball in pairs(balls) do consider(ball) end end
+    end
+    for ball in pairs(RR.NativeBalls or {}) do consider(ball) end
+    local settings=ReplicatedStorage:FindFirstChild('RoundSettings')
+    local config=settings and settings:FindFirstChild('Configuration')
+    local function number(field,setting,fallback)
+        local value=selected and RR.Field(selected,field)
+        if type(value)~='number' and config then value=config:GetAttribute(setting) end
+        return type(value)=='number' and value==value and math.abs(value)<1e5 and value or fallback
+    end
+    local velocity=selected and RR.Vector(RR.Field(selected,'Velocity')) or sample.Velocity
+    if not RR.Vector(velocity) or velocity.Magnitude<.1 then return end
+    local speed=selected and (RR.Field(selected,'OverrideSpeed') or RR.Field(selected,'Speed'))
+    if type(speed)=='number' and (speed~=speed or math.abs(speed)>1e5) or type(speed)~='number' and not RR.Vector(speed) then speed=number('Speed','BallDeflectSpeed',12) end
+    local terminal=number('TerminalVelocity','BallTerminalVelocity',16)
+    local drag=math.clamp(number('DragFactor','BallDragFactor',2.56),.01,30)
+    local desired=selected and RR.Vector(RR.Field(selected,'DesiredVelocityInfluence')) or Vector3.zero
+    local curve=selected and RR.Vector(RR.Field(selected,'CurveInfluence')) or Vector3.zero
+    desired,curve=desired or Vector3.zero,curve or Vector3.zero
+    local force=selected and RR.Vector(RR.Field(selected,'Force')) or Vector3.zero
+    force=force or Vector3.zero
+    local collide=selected and RR.Field(selected,'collideTick')
+    local serverNow=Workspace:GetServerTimeNow()
+    if type(collide)=='number' and math.abs(now-collide)<math.abs(serverNow-collide) then serverNow=now end
+    local radius=math.clamp(number('Radius','BallRadius',.5),.05,4)
+    local level=floor.Size.Y*.5+radius
+    local p,dt=sample.Position,1/120
+    for step=1,960 do
+        local magnitude=velocity.Magnitude
+        if magnitude<.0001 then return end
+        local horizontal=Vector3.new(velocity.X,0,velocity.Z)
+        local bend=Vector3.zero
+        if horizontal.Magnitude>20 and curve.Magnitude>.0001 then
+            local alpha=1-(1-math.clamp((horizontal.Magnitude-35)/65,0,1))^5
+            local unit=curve.Unit
+            bend=(curve-unit*velocity:Dot(unit))*(.5*alpha)
+        end
+        local sx=type(speed)=='number' and speed or speed.X
+        local sz=type(speed)=='number' and speed or speed.Z
+        local goal=Vector3.new(velocity.X/magnitude*sx,-terminal,velocity.Z/magnitude*sz)+desired
+        local factor=type(collide)=='number' and serverNow+step*dt-collide<.5 and .3 or 1
+        velocity+=(goal-velocity)*(drag*factor*dt)+bend*dt+force*dt
+        force=Vector3.zero
+        local nextPosition=p+velocity*dt
+        local before=floor.CFrame:PointToObjectSpace(p)
+        local after=floor.CFrame:PointToObjectSpace(nextPosition)
+        if after.Y<=level and before.Y>level then
+            local alpha=math.clamp((before.Y-level)/(before.Y-after.Y),0,1)
+            local hit=p:Lerp(nextPosition,alpha)
+            local flight=(step-1+alpha)*dt
+            RR.LandingForecast={Marker=sample.Marker,Floor=floor,Velocity=sample.Velocity,Position=hit,FlightTime=flight,Time=now}
+            return hit,flight
+        end
+        p=nextPosition
+    end
+end
 function RR.Predict(seconds, steps)
     local sample = RR.Sample
     if not sample then return {} end

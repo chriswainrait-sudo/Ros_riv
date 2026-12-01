@@ -232,14 +232,14 @@ function RR.ReleaseNative()
 end
 function RR.ResetNativeSwing()
     RR.ReleaseNative()
-    if RR.ClearSwingMotion then RR.ClearSwingMotion() end
+    RR.ShadowMotion=nil
     nativeBall,nativeAttempted,nativeSawAway=nil,false,false
     nativeOutsideSince,nativeRetryAt=nil,0
 end
 local function nativeSwing(dt)
     local now=os.clock()
     local mode=RR.AutoSwingMode()
-    local sample=mode==1 and RR.CircleSnapshot() or mode==2 and RR.SwingSnapshot() or mode~=1 and mode~=2 and RR.Snapshot()
+    local sample=mode==1 and RR.CircleSnapshot() or mode==2 and RR.ShadowSnapshot() or mode~=1 and mode~=2 and RR.Snapshot()
     RR.SwingSample=sample
     local root,h=RR.Root()
     if not root or not h or h.Health<=0 then RR.ResetNativeSwing(); return end
@@ -253,16 +253,16 @@ local function nativeSwing(dt)
         end
         return
     end
-    if not sample then return end
+    if not sample then nativeBall,nativeAttempted,nativeOutsideSince=nil,false,nil;return end
     local identity=mode==2 and sample.Ball or sample.Id or sample.Ball
     if identity~=nativeBall then nativeBall,nativeAttempted,nativeOutsideSince=identity,false,nil end
-    if distance>=radius+8 then
+    if distance>=radius+(mode==2 and 2 or 8) then
         nativeOutsideSince=nativeOutsideSince or now
-        if nativeAttempted and now-nativeOutsideSince>=.2 and now-nativeHit>=.6 then
+        if nativeAttempted and now-nativeOutsideSince>=(mode==2 and .06 or .2) and now-nativeHit>=(mode==2 and .25 or .6) then
             nativeAttempted=false
         end
     else nativeOutsideSince=nil end
-    if nativeAttempted or now-nativeHit<.6 or now<nativeRetryAt then return end
+    if nativeAttempted or now-nativeHit<(mode==2 and .25 or .6) or now<nativeRetryAt then return end
     local delta=sample.Position-root.Position
     local velocity=sample.Velocity-root.AssemblyLinearVelocity
     local closing=distance>.01 and -delta:Dot(velocity)/distance or 0
@@ -313,27 +313,24 @@ local function dash(now)
     if not control or not control.Movement or not actions then return end
     if control.Movement:GetCanDash() then lastDash=now; actions.USE_DASH:Fire() end
 end
-local landingObservation,landingReady=nil,true
-local landingAttempt=0
-local function restoreLandingFields(job)
-    if not job or not job.OldDistance then return end
-    if job.Movement.DashDistance==job.TempDistance then job.Movement.DashDistance=job.OldDistance end
-    job.OldDistance=nil
+local landingReady,landingMarker,landingAttempt=true,nil,0
+local function stopDashBody(job)
+    local movement=job.Movement
+    if movement and movement._dashId~=job.Id then return end
+    if movement and movement._dashConn then movement._dashConn:Disconnect();movement._dashConn=nil end
+    local body=job.Body
+    if body and body.Parent then body.Velocity,body.MaxForce=Vector3.zero,Vector3.zero end
+    if job.Root.Parent then
+        local velocity=job.Root.AssemblyLinearVelocity
+        job.Root.AssemblyLinearVelocity=Vector3.new(0,velocity.Y,0)
+    end
 end
 function RR.StopLandingDash()
     local job=RR.LandingDashJob
     RR.LandingDashJob=nil
     if not job then return end
-    restoreLandingFields(job)
     if job.Input and job.Input.IsPressed then pcall(job.Input.Release,job.Input) end
-    if job.Started and job.Movement._dashId==job.Id then
-        local body=job.Movement.BodyVel
-        if body and body.Parent then body.Velocity,body.MaxForce=Vector3.zero,Vector3.zero end
-        if job.Root.Parent then
-            local velocity=job.Root.AssemblyLinearVelocity
-            job.Root.AssemblyLinearVelocity=Vector3.new(0,velocity.Y,0)
-        end
-    end
+    if job.Started then stopDashBody(job) end
     if job.Humanoid.Parent then job.Humanoid:Move(Vector3.zero,false) end
 end
 local function landingTarget(ground,root,floor)
@@ -341,52 +338,54 @@ local function landingTarget(ground,root,floor)
     local point=floor.CFrame:PointToObjectSpace(ground)
     local here=floor.CFrame:PointToObjectSpace(root.Position)
     local sign=here.Z>=0 and 1 or -1
-    if math.abs(point.X)>floor.Size.X*.5-2 or math.abs(point.Z)>floor.Size.Z*.5-2 or point.Z*sign<2 then return end
+    if math.abs(point.X)>floor.Size.X*.5 or math.abs(point.Z)>floor.Size.Z*.5 or point.Z*sign<2 then return end
     return Vector3.new(ground.X,root.Position.Y,ground.Z)
 end
+local function dashBlocked(root,target,movement)
+    local params=movement and movement.CharacterParams
+    if not params then
+        params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={LocalPlayer.Character}
+        params.RespectCanCollide=true
+    end
+    local hit=Workspace:Blockcast(root.CFrame,root.Size,target-root.Position,params)
+    return hit and hit.Instance and hit.Instance.Anchored and hit.Instance.CanCollide
+end
 local function updateLandingDash(now)
-    if not S.InstantDashToBall or not RR.Active() or RR.Value('PLAYER_SERVE_STATE') or S.Fly then
-        RR.StopLandingDash();landingObservation,landingReady=nil,true;return
+    if not S.InstantDashToBall or RR.Value('PLAYER_ACTIVE_STATE')==false or RR.Value('PLAYER_SERVE_STATE') or S.Fly then
+        RR.StopLandingDash();landingReady,landingMarker=true,nil;return
     end
     if RR.LandingDashJob then return end
     local root,humanoid=RR.Root()
     if not root or not humanoid or humanoid.Health<=0 or UserInputService:GetFocusedTextBox() then return end
-    local sample=RR.CircleSnapshot(true)
-    if not sample then landingObservation,landingReady=nil,true;return end
-    local previous=landingObservation
-    local dt=previous and previous.Ball==sample.Ball and now-previous.Time or 0
-    local velocity=dt>.003 and dt<.25 and (sample.Position-previous.Position)/dt or sample.Velocity
-    landingObservation={Ball=sample.Ball,Position=sample.Position,Time=now}
-    if not previous or previous.Ball~=sample.Ball or velocity.Y>1 then landingReady=true end
+    local sample=RR.ShadowSnapshot()
+    if not sample then landingReady,landingMarker=true,nil;return end
+    if landingMarker~=sample.Marker or sample.Velocity.Y>2 then landingReady=true end
+    landingMarker=sample.Marker
     local floor=RR.Floor()
     local target=landingTarget(sample.GroundPosition,root,floor)
     if not target then landingReady=true;return end
-    if not landingReady or velocity.Y>=-.1 or sample.Height<2 or sample.Height>120 or now-landingAttempt<.2 then return end
+    if not landingReady or sample.Velocity.Y>2 or sample.Height<2 or sample.Height>140 or now-landingAttempt<.3 then return end
     local delta=target-root.Position
     local distance=delta.Magnitude
-    if distance<=2.5 or distance>100 then return end
-    local control=RR.Control()
-    local movement=control and control.Movement
+    if distance<=2.5 or distance>160 then return end
+    local movement=RR.FindMovement()
     local input=RR.FindDashInput()
-    if not movement or movement.RootPart~=root or not input or not input.Enabled or input.IsPressed
-        or type(movement.GetCanDash)~='function' or not movement:GetCanDash() or movement.DashDirection then return end
-    local hit=Workspace:Blockcast(root.CFrame,root.Size,delta,movement.CharacterParams)
-    if hit and hit.Instance and hit.Instance.Anchored and hit.Instance.CanCollide then return end
+    if not input or not input.Enabled or input.IsPressed then return end
+    if movement and (movement.DashDirection or not movement:GetCanDash()) then return end
+    if dashBlocked(root,target,movement) then return end
     landingAttempt=now
-    local direction=delta.Unit
-    humanoid:Move(direction,false)
+    humanoid:Move(delta.Unit,false)
     root.CFrame=CFrame.lookAt(root.Position,target)
-    local duration=math.clamp(distance/1000,.065,.1)
-    local job={Movement=movement,Root=root,Humanoid=humanoid,Character=LocalPlayer.Character,Team=LocalPlayer.Team,Floor=floor,
-        Marker=sample.Marker,Target=target,BeforeId=movement._dashId,Requested=now,Duration=duration,Input=input,
-        OldDistance=movement.DashDistance,TempDistance=distance/.6}
+    local body=movement and movement.BodyVel or root:FindFirstChildWhichIsA('BodyVelocity')
+    local job={Movement=movement,Root=root,Humanoid=humanoid,Character=LocalPlayer.Character,Floor=floor,
+        Marker=sample.Marker,Target=target,BeforeId=movement and movement._dashId,Requested=now,Input=input,Body=body,
+        BeforeForce=body and body.MaxForce.Magnitude or 0,BeforeDashing=humanoid:GetAttribute('Dashing')}
     RR.LandingDashJob=job
-    movement.DashDistance=job.TempDistance
     local ok,failure=pcall(input._InputBegan,input,nil,nil,true)
-    local accepted=ok and input.IsPressed
-    if input.IsPressed then pcall(input.Release,input) end
-    if not accepted then
-        RR.Faults.LandingDash=not ok and tostring(failure):sub(1,160) or 'Waiting for the Dash button.'
+    if not ok or not input.IsPressed then
+        RR.Faults.LandingDash=not ok and tostring(failure):sub(1,160) or 'Dash input is not ready.'
         RR.StopLandingDash()
     else RR.Faults.LandingDash=nil end
 end
@@ -395,29 +394,39 @@ local function stepLandingDash(dt)
     if not job then return end
     local now=os.clock()
     local root,humanoid=RR.Root()
-    if not S.InstantDashToBall or not RR.Active() or RR.Value('PLAYER_SERVE_STATE') or root~=job.Root or humanoid~=job.Humanoid
-        or not root.Parent or humanoid.Health<=0 or LocalPlayer.Character~=job.Character or LocalPlayer.Team~=job.Team
-        or RR.Floor()~=job.Floor or not job.Marker or not job.Marker.Parent then RR.StopLandingDash();return end
+    if not S.InstantDashToBall or RR.Value('PLAYER_ACTIVE_STATE')==false or RR.Value('PLAYER_SERVE_STATE') or root~=job.Root or humanoid~=job.Humanoid
+        or not root.Parent or humanoid.Health<=0 or LocalPlayer.Character~=job.Character or not job.Marker or not job.Marker.Parent then RR.StopLandingDash();return end
+    if job.Input.IsPressed and now-job.Requested>=.035 then pcall(job.Input.Release,job.Input) end
     local movement=job.Movement
+    local body=movement and movement.BodyVel or job.Body or root:FindFirstChildWhichIsA('BodyVelocity')
     if not job.Started then
-        if movement._dashId==job.BeforeId then
-            if now-job.Requested>.15 then RR.Faults.LandingDash='Dash button did not start a dash.';RR.StopLandingDash() end
+        local started=movement and movement._dashId~=job.BeforeId and movement.DashDirection
+            or not movement and body and body.Parent and body.MaxForce.Magnitude>job.BeforeForce
+            or not movement and not job.BeforeDashing and humanoid:GetAttribute('Dashing')==true
+        if not started then
+            if now-job.Requested>.35 then landingAttempt=now;RR.Faults.LandingDash='The game did not start a dash.';RR.StopLandingDash() end
             return
         end
-        job.Started,job.Id,job.Ends=true,movement._dashId,now+job.Duration
-        lastDash=now
-        landingReady=false
-        restoreLandingFields(job)
+        if not body or not body.Parent then RR.StopLandingDash();return end
+        job.Started,job.Id,job.Body,job.StartedAt=true,movement and movement._dashId,body,now
+        job.Ends=now+math.clamp((job.Target-root.Position).Magnitude/900,.07,.18)
+        if movement and movement._dashConn then movement._dashConn:Disconnect();movement._dashConn=nil end
+        lastDash=now;landingReady=false
     end
-    local body=movement.BodyVel
-    if movement._dashId~=job.Id or not movement.DashDirection or not body or not body.Parent then RR.StopLandingDash();return end
+    if movement and (movement._dashId~=job.Id or not movement.DashDirection) or not body or not body.Parent then RR.StopLandingDash();return end
     local target=landingTarget(job.Marker.Position,root,job.Floor)
-    if not target then RR.StopLandingDash();return end
-    job.Target=target
+    if not target or dashBlocked(root,target,movement) then RR.StopLandingDash();return end
     local delta=target-root.Position
-    if delta.Magnitude<=1.5 or now>job.Ends+.04 then RR.StopLandingDash();return end
-    local remaining=math.max(job.Ends-now,math.clamp(dt or 1/60,1/240,.04))
-    local velocity=delta/remaining
+    if job.Arrived or delta.Magnitude<=1.5 or now>job.Ends+.04 then
+        if movement then RR.StopLandingDash();return end
+        job.Arrived=true
+        body.Velocity=Vector3.zero
+        local velocity=root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity=Vector3.new(0,velocity.Y,0)
+        if now-job.StartedAt>.8 or body.MaxForce.Magnitude==0 then RR.StopLandingDash() end
+        return
+    end
+    local velocity=delta/math.max(job.Ends-now,math.clamp(dt or 1/60,1/240,.04))
     if velocity.Magnitude>1200 then velocity=velocity.Unit*1200 end
     humanoid:Move(delta.Unit,false)
     body.Velocity=Vector3.new(velocity.X,root.AssemblyLinearVelocity.Y,velocity.Z)
@@ -472,7 +481,8 @@ local function update(dt)
         RR.Faults.SwingInputLoop=not ok and tostring(err):sub(1,180) or nil
     else RR.ReleaseNative() end
     local now=os.clock()
-    updateLandingDash(now)
+    local dashOk,dashError=pcall(updateLandingDash,now)
+    if not dashOk then RR.Faults.LandingDash=tostring(dashError):sub(1,160);RR.StopLandingDash() end
     slowTick+=dt
     if slowTick>=1 then
         slowTick=0

@@ -5705,7 +5705,7 @@ function NexusUI:CreateWindow(options)
 
         local featureDescriptions = {
             ["AutoSwing_v1"] = "Swings automatically using the ball landing circle.",
-            ["AutoSwing_v2"] = "Swings automatically when the ball reaches your character.",
+    ["AutoSwing_v2"] = "Automatically swings when the ball is within your selected range.",
             ["Auto Save"] = "Uses a save when the ball is too low for a normal return.",
             ["Auto Charge"] = "Charges your swing before releasing the shot.",
             ["Auto Serve"] = "Serves automatically when it is your turn.",

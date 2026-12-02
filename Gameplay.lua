@@ -21,7 +21,7 @@ RR.Toggle(Tabs.Main,'AutoSwingV1','AutoSwing_v1',false,function(enabled) selectS
 RR.Toggle(Tabs.Main,'AutoParry','AutoSwing_v2',false,function(enabled) selectSwing('AutoParry','AutoSwingV1',enabled) end)
 RR.Slider(Tabs.Main,'ParryRadius','Auto Swing Radius',7.5,7.5,24.5,1,.5)
 refreshSwingRadius()
-RR.Toggle(Tabs.Main,'InstantDashToBall','Instant Dash To Ball',false,function(enabled)
+RR.Toggle(Tabs.Main,'InstantDashToBall','Auto Dash To Ball',false,function(enabled)
     if enabled then RR.NeedsRuntime=true;RR.NextScan=0
     elseif RR.StopLandingDash then RR.StopLandingDash() end
 end)
@@ -33,7 +33,6 @@ RR.Toggle(Tabs.Main,'AutoSave','Auto Save')
 RR.Toggle(Tabs.Main,'AutoCharge','Auto Charge')
 RR.Toggle(Tabs.Main,'AutoServe','Auto Serve')
 RR.Toggle(Tabs.Main,'AutoAbility','Auto Ability')
-RR.Slider(Tabs.Main,'ParryLead','Prediction (ms)',35,0,140)
 RR.Slider(Tabs.Main,'SaveHeight','Save Height',7,2,18,1)
 Tabs.Main:AddSection('Match & Farm','Right')
 RR.Toggle(Tabs.Main,'AutoPlay','Auto Play')
@@ -45,15 +44,12 @@ RR.Toggle(Tabs.Main,'AutoDash','Auto Dash')
 RR.Toggle(Tabs.Main,'AutoClaim','Auto Claim Level Rewards')
 RR.Toggle(Tabs.Main,'AntiAFK','Anti AFK')
 RR.Toggle(Tabs.Main,'ResumeTeleport','Resume After Teleport',true)
-Tabs.Main:AddSection('Direction','Left')
-RR.Toggle(Tabs.Main,'DirectionalAim','Directional Aim')
-RR.Dropdown(Tabs.Main,'AimMode','Aim Mode',{'Open Court','Nearest Opponent','Farthest Opponent','Camera','Manual'},'Open Court')
-RR.Slider(Tabs.Main,'AimPitch','Shot Elevation',12,-35,65)
-RR.Slider(Tabs.Main,'AimYaw','Manual Angle',0,-180,180)
-RR.Toggle(Tabs.Main,'AutoCurve','Auto Curve')
-RR.Dropdown(Tabs.Main,'CurveSide','Curve Side',{'Alternate','Left','Right','Away From Opponent'},'Alternate')
-RR.Slider(Tabs.Main,'CurveAngle','Curve Angle',22,0,65)
-Tabs.Main:AddParagraph({Title='Auto Curve',Content='Tilts your shots automatically. The actual curve depends on your racket and its Spin.'})
+Tabs.Main:AddSection('Shot Curve','Left')
+RR.Toggle(Tabs.Main,'AutoCurveCamera','Auto Curve',false,function(enabled)
+    if enabled then RR.NeedsRuntime=true;RR.NextScan=0
+    elseif RR.ClearCurve then RR.ClearCurve() end
+end)
+RR.Dropdown(Tabs.Main,'CurveDirection','Curve Direction',{'Left','Right','Up','Down','Alternate'},'Left')
 Tabs.Rage:AddSection('Advanced Returns','Left')
 RR.Toggle(Tabs.Rage,'PerfectRelease','Perfect Release')
 RR.Toggle(Tabs.Rage,'AutoSmash','Auto Smash')
@@ -75,8 +71,7 @@ RR.Toggle(Tabs.Rage,'NoDashCD','No Dash Cooldown')
 Tabs.Rage:AddParagraph({Title='Test Functions',Content='Changes local cooldowns. The server may still reject an early repeat.'})
 local lastSwing,lastServe,lastDash,lastJump,lastQueue,lastClaim,lastMove,lastAbility=0,0,0,0,0,0,0,0
 local ownedCharge,chargeBall,hitBall,hitAt,wasRematch=false,nil,nil,0,false
-local queueBusy,curveFlip=false,1
-local hooked=false
+local queueBusy=false
 local cooldownHooks=setmetatable({},{__mode='k'})
 local function cooldownFactor(id)
     if S[id] then return 0 end
@@ -153,26 +148,14 @@ local function installCooldowns()
         if did then cooldownHooks[movement]=true end
     end
 end
-function RR.Target(mode)
+function RR.Target()
     local root=RR.Root()
     local floor=RR.Floor()
     if not root then return end
-    local camera=Workspace.CurrentCamera
-    if mode=='Camera' then return camera and root.Position+camera.CFrame.LookVector*100 end
-    if mode=='Manual' then return root.Position+CFrame.Angles(0,math.rad(S.AimYaw),0).LookVector*100 end
-    if not floor then return camera and root.Position+camera.CFrame.LookVector*100 end
+    if not floor then return end
     local here=floor.CFrame:PointToObjectSpace(root.Position)
     local sign=here.Z>=0 and -1 or 1
     local enemies=RR.Enemies()
-    if mode=='Nearest Opponent' or mode=='Farthest Opponent' then
-        local best,bestDistance=nil,mode=='Nearest Opponent' and math.huge or -math.huge
-        for _,player in ipairs(enemies) do
-            local target=RR.Root(player)
-            local distance=(target.Position-root.Position).Magnitude
-            if mode=='Nearest Opponent' and distance<bestDistance or mode=='Farthest Opponent' and distance>bestDistance then best,bestDistance=target,distance end
-        end
-        if best then return best.Position end
-    end
     local best,bestScore=nil,-math.huge
     for _,x in ipairs({-.34,0,.34}) do
         local point=floor.CFrame:PointToWorldSpace(Vector3.new(floor.Size.X*x,4,sign*floor.Size.Z*.35))
@@ -183,43 +166,156 @@ function RR.Target(mode)
     end
     return best
 end
-local function installAim()
-    if hooked then return end
-    local actions=RR.Get('ReplicatedStorage.Actions')
-    if not actions then return end
-    local ok,event=pcall(function() return actions.USE_SWING end)
-    if not ok then return end
-    hooked=RR.Hook(event,'Fire',function(original,self,...)
-        if PrimeRuntime.IsShuttingDown or not RR.Active() then return original(self,...) end
-        local args=table.pack(...)
-        if args.n>=17 and args[6]==true and (S.DirectionalAim or S.AutoCurve or S.CornerAim or S.AutoSmash or S.AutoFarm) then
-            local root=RR.Root()
-            local target=RR.Target((S.CornerAim or S.AutoFarm) and 'Open Court' or S.AimMode)
-            if root and target then
-                local flat=Vector3.new(target.X-root.Position.X,0,target.Z-root.Position.Z)
-                if flat.Magnitude>.01 then
-                    local elevation=math.rad(S.AimPitch)
-                    if S.AutoSmash and root.Position.Y>target.Y+S.SmashHeight then elevation=math.rad(-25) end
-                    local direction=flat.Unit*math.cos(elevation)+Vector3.yAxis*math.sin(elevation)
-                    if S.AutoCurve then
-                        local side=S.CurveSide=='Left' and -1 or S.CurveSide=='Right' and 1 or curveFlip
-                        if S.CurveSide=='Away From Opponent' then
-                            local enemies=RR.Enemies()
-                            local enemy=enemies[1] and RR.Root(enemies[1])
-                            if enemy then side=flat:Cross(enemy.Position-root.Position).Y>=0 and -1 or 1 end
-                        end
-                        direction=CFrame.Angles(0,math.rad(S.CurveAngle)*side,0):VectorToWorldSpace(direction)
-                        curveFlip=-curveFlip
-                    end
-                    args[10],args[11],args[12]=direction.X,direction.Y,direction.Z
-                    args[13],args[14]=false,false
-                end
+local curveBindings=setmetatable({},{__mode='k'})
+local curveSign,curveCharging,curveStart=1,false,0
+local curveBase,curveMode,curveUntil,curveRoute,curveShotSign
+local curveOwner={}
+local curveInitialCamera=Workspace.CurrentCamera
+local function aimEnabled()
+    return S.AutoCurveCamera or S.CornerAim or S.AutoSmash or S.AutoFarm
+end
+local function getCurveRoute()
+    local env=getgenv and getgenv() or _G
+    local key='__LIQ_RR_CAMERA_CURVE_V1'
+    local route=env[key]
+    if route then return route end
+    if type(hookmetamethod)~='function' or type(getnamecallmethod)~='function' then return end
+    route={Scopes=setmetatable({},{__mode='k'})}
+    local previousIndex
+    local function read(object,field)
+        local scope=route.Scopes[coroutine.running()]
+        if scope and (object==scope.Camera or object==scope.CachedCamera) and field=='CFrame' then return scope.Frame end
+        return previousIndex(object,field)
+    end
+    local ok,result=pcall(hookmetamethod,game,'__index',type(newcclosure)=='function' and newcclosure(read) or read)
+    if not ok or type(result)~='function' then return end
+    previousIndex=result
+    local previousCall
+    local function call(object,...)
+        if route.Provider and object==route.Remote and getnamecallmethod()=='FireServer' and select('#',...)==4 then
+            local x,y,z,timestamp=...
+            if type(x)=='number' and type(y)=='number' and type(z)=='number' and type(timestamp)=='number' then
+                local direction=route.Provider()
+                if direction then return previousCall(object,direction.X,direction.Y,direction.Z,timestamp) end
             end
         end
-        return original(self,table.unpack(args,1,args.n))
-    end) or false
-    RR.AimAvailable=hooked
+        return previousCall(object,...)
+    end
+    ok,result=pcall(hookmetamethod,game,'__namecall',type(newcclosure)=='function' and newcclosure(call) or call)
+    if not ok or type(result)~='function' then env[key]=route;return end
+    previousCall=result
+    route.Ready=true
+    env[key]=route
+    return route
 end
+function RR.ClearCurve()
+    curveCharging,curveBase,curveUntil=false,nil,nil
+    RR.CurveFrame=nil
+    if curveRoute and curveRoute.Owner==curveOwner then curveRoute.Provider,curveRoute.Owner=nil,nil end
+    if RR.CurveCamera then RR.CurveCamera:Destroy();RR.CurveCamera=nil end
+end
+local function curveFrame(alpha)
+    local camera=Workspace.CurrentCamera
+    local root=RR.Root()
+    if not camera or not root then return end
+    local base=curveBase or camera.CFrame
+    local direction=base.LookVector
+    if S.CornerAim or S.AutoSmash or S.AutoFarm then
+        local target=RR.Target()
+        if target then
+            local flat=Vector3.new(target.X-root.Position.X,0,target.Z-root.Position.Z)
+            if flat.Magnitude>.01 then
+                local pitch=S.AutoSmash and root.Position.Y>target.Y+S.SmashHeight and -25 or 12
+                direction=flat.Unit*math.cos(math.rad(pitch))+Vector3.yAxis*math.sin(math.rad(pitch))
+            end
+        end
+    end
+    local frame=CFrame.lookAt(camera.CFrame.Position,camera.CFrame.Position+direction)
+    if S.AutoCurveCamera then
+        local mode=curveMode or S.CurveDirection
+        local sign=mode=='Left' and 1 or mode=='Right' and -1 or curveShotSign or curveSign
+        local yaw=(mode=='Left' or mode=='Right' or mode=='Alternate') and sign*40*alpha or 0
+        local pitch=mode=='Up' and 25*alpha or mode=='Down' and -25*alpha or 0
+        frame=frame*CFrame.Angles(math.rad(pitch),math.rad(yaw),0)
+    end
+    if not RR.CurveCamera then
+        RR.CurveCamera=Instance.new('Camera')
+        RR.CurveCamera.Name='LiquidationRacketAimCamera'
+        RR.CurveCamera.CameraType=Enum.CameraType.Scriptable
+    end
+    RR.CurveCamera.CFrame=frame
+    RR.CurveCamera.FieldOfView=camera.FieldOfView
+    RR.CurveCamera.Focus=camera.Focus
+    RR.CurveFrame=frame
+    return camera,frame
+end
+local function updateCurve()
+    if PrimeRuntime.IsShuttingDown or not aimEnabled() or RR.Value('PLAYER_ACTIVE_STATE')==false then
+        if RR.CurveCamera or curveCharging then RR.ClearCurve() end
+        return
+    end
+    curveRoute=curveRoute or getCurveRoute()
+    if not curveRoute or not curveRoute.Ready then RR.Faults.AutoCurve='Camera routing is unavailable.';return end
+    local remote=ReplicatedStorage:FindFirstChild('ReplicateCamLook')
+    if remote and (remote:IsA('UnreliableRemoteEvent') or remote:IsA('RemoteEvent')) then curveRoute.Remote=remote end
+    curveRoute.Owner=curveOwner
+    curveRoute.Provider=function()
+        if not PrimeRuntime.IsShuttingDown and aimEnabled() and RR.CurveFrame then return RR.CurveFrame.LookVector end
+    end
+    local racket=RR.Get('ReplicatedFirst.Classes.RacketHandler')
+    local swing=racket and racket.Moves and racket.Moves.Swing
+    local now=os.clock()
+    if swing and swing.IsCharging then
+        if not curveCharging then
+            curveCharging,curveStart,curveMode,curveShotSign=true,now,S.CurveDirection,curveSign
+            local camera=Workspace.CurrentCamera
+            curveBase=camera and camera.CFrame
+        end
+        curveFrame(math.clamp((now-curveStart)/.12,0,1))
+    elseif curveUntil and now<curveUntil then curveFrame(1)
+    else curveCharging,curveBase,RR.CurveFrame=false,nil,nil end
+    if not swing or curveBindings[swing] then return end
+    local nativeCamera=curveInitialCamera
+    local inspect=getupvalues or debug and debug.getupvalues
+    if type(inspect)=='function' then
+        local ok,values=pcall(inspect,swing._useEnd)
+        if ok and type(values)=='table' then
+            for _,value in pairs(values) do if typeof(value)=='Instance' and value:IsA('Camera') then nativeCamera=value;break end end
+        end
+    end
+    local installed=RR.Hook(swing,'_useEnd',function(original,self,...)
+        if PrimeRuntime.IsShuttingDown or not aimEnabled() or RR.Value('PLAYER_ACTIVE_STATE')==false then return original(self,...) end
+        if not curveCharging then
+            local camera=Workspace.CurrentCamera
+            curveBase,curveMode,curveShotSign=camera and camera.CFrame,S.CurveDirection,curveSign
+        end
+        local camera,frame=curveFrame(1)
+        if not camera or not frame then return original(self,...) end
+        curveUntil=os.clock()+.18
+        local thread=coroutine.running()
+        local prior=curveRoute.Scopes[thread]
+        curveRoute.Scopes[thread]={Camera=camera,CachedCamera=nativeCamera,Frame=frame}
+        local remote=curveRoute.Remote
+        if remote then
+            local direction=frame.LookVector
+            pcall(remote.FireServer,remote,direction.X,direction.Y,direction.Z,Workspace:GetServerTimeNow())
+        end
+        local results=table.pack(pcall(original,self,...))
+        curveRoute.Scopes[thread]=prior
+        curveCharging=false
+        if S.CurveDirection=='Alternate' then curveSign=-curveSign end
+        RR.Faults.AutoCurve=not results[1] and tostring(results[2]):sub(1,160) or nil
+        if not results[1] then error(results[2],0) end
+        return table.unpack(results,2,results.n)
+    end)
+    if installed then curveBindings[swing]=true end
+    RR.AimAvailable=installed==true or curveBindings[swing]==true
+end
+TrackRuntimeConnection(RunService.RenderStepped:Connect(function()
+    local ok,failure=pcall(updateCurve)
+    if not ok then RR.Faults.AutoCurve=tostring(failure):sub(1,160);RR.ClearCurve() end
+end))
+TrackRuntimeCleanup(RR.ClearCurve)
 local nativeInput,nativeHit,nativeBall= nil,-math.huge,nil
 local nativePressedAt,nativeAttempted,nativeSawAway=0,false,false
 local nativeOutsideSince,nativeRetryAt=nil,0
@@ -314,10 +410,17 @@ local function dash(now)
     if control.Movement:GetCanDash() then lastDash=now; actions.USE_DASH:Fire() end
 end
 local landingReady,landingMarker,landingAttempt=true,nil,0
-function RR.StopLandingDash()
+function RR.StopLandingDash(arrived)
     local job=RR.LandingDashJob
     RR.LandingDashJob=nil
-    if job and job.PressOwned and job.Input.IsPressed then pcall(job.Input.Release,job.Input) end
+    if not job then return end
+    if job.PressOwned and job.Input.IsPressed then pcall(job.Input.Release,job.Input) end
+    local movement=job.Movement
+    if arrived and job.Started and (not movement or movement._dashId==job.Id) then
+        if movement and movement._dashConn then movement._dashConn:Disconnect();movement._dashConn=nil end
+        if job.Body and job.Body.Parent then job.Body.Velocity,job.Body.MaxForce=Vector3.zero,Vector3.zero end
+        if job.Humanoid.Parent then job.Humanoid:Move(Vector3.zero,false) end
+    end
 end
 local function landingTarget(ground,root,floor)
     if not ground or not floor or not floor.Parent then return end
@@ -326,6 +429,11 @@ local function landingTarget(ground,root,floor)
     local sign=here.Z>=0 and 1 or -1
     if math.abs(point.X)>floor.Size.X*.5 or math.abs(point.Z)>floor.Size.Z*.5 or point.Z*sign<2 then return end
     return Vector3.new(ground.X,root.Position.Y,ground.Z)
+end
+local function dashCeiling(root)
+    local character=LocalPlayer.Character
+    local head=character and character:FindFirstChild('Head')
+    return head and head:IsA('BasePart') and head.Position.Y+head.Size.Y*.5+.5 or root.Position.Y+root.Size.Y*.5+.5
 end
 local function updateLandingDash(now)
     if not S.InstantDashToBall or RR.Value('PLAYER_ACTIVE_STATE')==false or RR.Value('PLAYER_SERVE_STATE') or S.Fly then
@@ -341,42 +449,49 @@ local function updateLandingDash(now)
             if not job.Input.IsPressed then job.PressOwned=false end
         end
         local movement=job.Movement
+        local body=movement and movement.BodyVel or job.Body or root:FindFirstChildWhichIsA('BodyVelocity')
         if not job.Started then
-            local body=movement and movement.BodyVel or root:FindFirstChildWhichIsA('BodyVelocity')
             local started=movement and movement._dashId~=job.BeforeId and movement.DashDirection
                 or not movement and body and body.MaxForce.Magnitude>job.BeforeForce
                 or not movement and not job.BeforeDashing and humanoid:GetAttribute('Dashing')==true
-            if started then
-                job.Started,job.Id,job.StartedAt=true,movement and movement._dashId,now
+            if started and body then
+                job.Started,job.Id,job.StartedAt,job.Body=true,movement and movement._dashId,now,body
                 landingReady,lastDash=false,now
-            elseif now-job.Requested>.35 then
-                landingAttempt=now
-                RR.Faults.LandingDash='The game did not start a dash.'
-                RR.StopLandingDash();return
+            elseif now-job.Requested>.35 then landingAttempt=now;RR.StopLandingDash();return end
+        end
+        if job.Started and (movement and (movement._dashId~=job.Id or not movement.DashDirection) or now-job.StartedAt>job.Duration+.2) then RR.StopLandingDash();return end
+        if now>=(job.NextForecast or 0) then
+            job.NextForecast=now+.035
+            local sample=RR.ShadowSnapshot()
+            if sample and sample.Marker==job.Marker and sample.Velocity.Y<0 and sample.Height>.4 then
+                local impact=RR.LandingPrediction(sample,job.Floor,true)
+                local target=landingTarget(impact,root,job.Floor)
+                if target and (target-job.Target).Magnitude<6 then job.Target=target end
             end
         end
-        if job.Started and (movement and (movement._dashId~=job.Id or not movement.DashDirection)
-            or now-job.StartedAt>job.Duration+.2) then RR.StopLandingDash();return end
-        humanoid:Move(job.Direction,false)
+        local delta=job.Target-root.Position
+        delta=Vector3.new(delta.X,0,delta.Z)
+        if delta.Magnitude>.2 then humanoid:Move(delta.Unit,false) end
         return
     end
     local sample=RR.ShadowSnapshot()
     if not sample then landingReady,landingMarker=true,nil;RR.LandingForecast=nil;return end
     if landingMarker~=sample.Marker or sample.Velocity.Y>2 then landingReady=true end
     landingMarker=sample.Marker
-    if not landingReady or sample.Height<2 or sample.Velocity.Y>2 or now-landingAttempt<.4 then return end
+    if not landingReady or sample.Height<.4 or sample.Velocity.Y>=-.05 or sample.Position.Y>dashCeiling(root) or now-landingAttempt<.4 then return end
     local floor=RR.Floor()
-    local impact,flight=RR.LandingPrediction(sample,floor)
+    local impact=RR.LandingPrediction(sample,floor,true)
     local target=landingTarget(impact,root,floor)
-    if not target then return end
+    if not target then landingReady=true;return end
     local delta=target-root.Position
     local distance=delta.Magnitude
+    if distance<1 or distance>160 then return end
     local movement=RR.FindMovement()
     if movement and (movement.DashDirection or not movement:GetCanDash()) then return end
     local duration=movement and movement:GetDashDuration() or .5
     local reach=(movement and tonumber(movement.DashDistance) or 35)*.6
     if humanoid.FloorMaterial==Enum.Material.Air then reach+=11 end
-    if distance<math.max(3,reach*.65) or distance>160 or flight<.1 or flight>duration+1 then return end
+    if distance>reach*1.25 then return end
     local params=movement and movement.CharacterParams
     if not params then
         params=RaycastParams.new()
@@ -384,15 +499,15 @@ local function updateLandingDash(now)
         params.FilterDescendantsInstances={LocalPlayer.Character}
         params.RespectCanCollide=true
     end
-    local hit=Workspace:Blockcast(root.CFrame,root.Size,delta.Unit*math.min(distance,reach),params)
+    local hit=Workspace:Blockcast(root.CFrame,root.Size,delta,params)
     if hit and hit.Instance and hit.Instance.Anchored and hit.Instance.CanCollide then return end
     local input=RR.FindDashInput()
     if not input or not input.Enabled or input.IsPressed then return end
     landingAttempt=now
     humanoid:Move(delta.Unit,false)
     local body=movement and movement.BodyVel or root:FindFirstChildWhichIsA('BodyVelocity')
-    RR.LandingDashJob={Root=root,Humanoid=humanoid,Character=LocalPlayer.Character,Input=input,Movement=movement,
-        Requested=now,PressOwned=true,Direction=delta.Unit,Target=impact,Duration=duration,BeforeId=movement and movement._dashId,
+    RR.LandingDashJob={Root=root,Humanoid=humanoid,Character=LocalPlayer.Character,Input=input,Movement=movement,Marker=sample.Marker,Floor=floor,
+        Requested=now,PressOwned=true,Direction=delta.Unit,Target=target,Duration=duration,BeforeId=movement and movement._dashId,
         BeforeDashing=humanoid:GetAttribute('Dashing'),BeforeForce=body and body.MaxForce.Magnitude or 0}
     local ok,failure=pcall(input._InputBegan,input,nil,nil,true)
     if not ok or not input.IsPressed then
@@ -400,6 +515,34 @@ local function updateLandingDash(now)
         RR.StopLandingDash()
     else RR.Faults.LandingDash=nil end
 end
+local function brakeLandingDash(dt)
+    local job=RR.LandingDashJob
+    if not job or not job.Started then return end
+    local root,humanoid=RR.Root()
+    local movement=job.Movement
+    if root~=job.Root or humanoid~=job.Humanoid or not root or not root.Parent or humanoid.Health<=0
+        or movement and movement._dashId~=job.Id or not job.Body or not job.Body.Parent then RR.StopLandingDash();return end
+    local delta=job.Target-root.Position
+    delta=Vector3.new(delta.X,0,delta.Z)
+    local distance=delta.Magnitude
+    local velocity=job.Body.Velocity
+    local nativeSpeed=Vector3.new(velocity.X,0,velocity.Z).Magnitude
+    if nativeSpeed<.01 and not job.PeakSpeed then return end
+    job.PeakSpeed=math.max(job.PeakSpeed or 0,nativeSpeed)
+    local radius=math.clamp(job.PeakSpeed*.03,1.2,2.6)
+    local ratio=math.clamp(distance/radius,0,1)
+    local smooth=ratio*ratio*(3-2*ratio)
+    local speed=math.min(nativeSpeed,nativeSpeed*smooth,distance/math.max(dt,1/240))
+    if distance<=.18 and speed<2 then RR.StopLandingDash(true);return end
+    if distance>.001 then
+        local direction=delta.Unit
+        job.Body.Velocity=Vector3.new(direction.X*speed,velocity.Y,direction.Z*speed)
+    end
+end
+TrackRuntimeConnection(RunService.PreSimulation:Connect(function(dt)
+    local ok,failure=pcall(brakeLandingDash,dt)
+    if not ok then RR.Faults.LandingDash=tostring(failure):sub(1,160);RR.StopLandingDash() end
+end))
 TrackRuntimeCleanup(RR.StopLandingDash)
 local function queueMatch()
     if queueBusy or os.clock()-lastQueue<20 then return end
@@ -440,7 +583,7 @@ end
 local slowTick=0
 local function update(dt)
     if PrimeRuntime.IsShuttingDown then return end
-    RR.NeedsRuntime=S.InstantDashToBall or swingEnabled() or S.DirectionalAim or S.AutoCurve or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
+    RR.NeedsRuntime=S.InstantDashToBall or swingEnabled() or S.AutoCurveCamera or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
     if swingEnabled() then
         local ok,err=pcall(nativeSwing,dt)
         RR.Faults.SwingInputLoop=not ok and tostring(err):sub(1,180) or nil
@@ -451,7 +594,7 @@ local function update(dt)
     slowTick+=dt
     if slowTick>=1 then
         slowTick=0
-        if S.DirectionalAim or S.AutoCurve or S.CornerAim or S.AutoSmash or S.AutoFarm then installAim() end
+        if S.AutoCurveCamera or S.CornerAim or S.AutoSmash or S.AutoFarm then updateCurve() end
         if S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD then installCooldowns() end
         if active('AutoPlay') and not RR.Active() then queueMatch() end
         local rematch=active('AutoRematch') and RR.Value('MATCHMAKING_CAN_REMATCH')==true
@@ -496,7 +639,7 @@ local function update(dt)
     local floor=RR.Floor()
     local floorY=floor and floor.Position.Y+floor.Size.Y*.5 or root.Position.Y-3
     local reach=RR.Reach()
-    local horizon=math.clamp(S.ParryLead/1000+(LocalPlayer:GetNetworkPing() or 0),0,.2)
+    local horizon=math.clamp((LocalPlayer:GetNetworkPing() or 0),0,.2)
     local future=delta+relative*horizon
     local expected=future.Magnitude<distance
     local parry=swingEnabled()

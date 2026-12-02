@@ -5707,7 +5707,7 @@ function NexusUI:CreateWindow(options)
             ["AutoSwing_v1"] = "Swings automatically using the ball landing circle.",
     ["AutoSwing_v2"] = "Automatically swings when the ball is within your selected range.",
             ["Auto Save"] = "Uses a save when the ball is too low for a normal return.",
-            ["Auto Charge"] = "Charges your swing before releasing the shot.",
+            ["Charged Shots"] = "Holds the swing button to charge, then releases when the ball reaches your AutoSwing range. Works with v1 and v2.",
             ["Auto Serve"] = "Serves automatically when it is your turn.",
             ["Auto Ability"] = "Uses your equipped ability during play.",
             ["Auto Swing Radius"] = "Sets the trigger distance for the enabled AutoSwing version.",

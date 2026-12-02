@@ -731,11 +731,11 @@ function RR.ShadowSnapshot()
     sample.Source='shadow XYZ'
     return sample
 end
-function RR.LandingPrediction(sample,floor)
+function RR.LandingPrediction(sample,floor,fresh)
     if not sample or not floor then return end
     local now=os.clock()
     local cached=RR.LandingForecast
-    if cached and cached.Marker==sample.Marker and cached.Floor==floor and now-cached.Time<.06
+    if not fresh and cached and cached.Marker==sample.Marker and cached.Floor==floor and now-cached.Time<.06
         and (cached.Velocity-sample.Velocity).Magnitude<12 then return cached.Position,math.max(0,cached.FlightTime-(now-cached.Time)) end
     local selected,nearest=nil,9
     local function consider(ball)

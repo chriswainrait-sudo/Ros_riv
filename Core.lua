@@ -509,8 +509,27 @@ function RR.ScanRuntime()
         if ok and type(objects)=='table' then
             local slice=os.clock()
             local function remember(path,value) RR.Modules[path],RR.Faults[path]=value,nil end
+            local swingScript=RR.Path('ReplicatedFirst.Classes.RacketHandler.Moves.Swing')
             for i,value in ipairs(objects) do
                 if PrimeRuntime.IsShuttingDown or RR.SwingEnabled and RR.SwingEnabled() and not RR.NeedsRuntime then break end
+                if type(value)=='function' and RR.NeedsSwingRoute and not RR.NativeSwingEnd then
+                    local belongs=false
+                    if type(getfenv)=='function' then
+                        local found,env=pcall(getfenv,value)
+                        belongs=found and type(env)=='table' and rawget(env,'script')==swingScript and swingScript~=nil
+                    end
+                    if not belongs and debug and type(debug.info)=='function' then
+                        local found,source=pcall(debug.info,value,'s')
+                        belongs=found and type(source)=='string' and source:find('RacketHandler.Moves.Swing',1,true)~=nil
+                    end
+                    local read=getupvalues or debug and debug.getupvalues
+                    if belongs and type(read)=='function' then
+                        local found,values=pcall(read,value)
+                        if found and type(values)=='table' then
+                            for _,up in pairs(values) do if typeof(up)=='Instance' and up:IsA('Camera') then RR.NativeSwingEnd=value;break end end
+                        end
+                    end
+                end
                 if type(value)=='table' then
                     local position=rawget(value,'Position')
                     local velocity=rawget(value,'Velocity')
@@ -594,11 +613,41 @@ function RR.Floor()
     end
     return nearest
 end
+function RR.TeamSide(player,floor,positionFallback)
+    player=player or LocalPlayer
+    local character=player.Character
+    local team=character and tonumber(character:GetAttribute('Team'))
+    if not team and player==LocalPlayer then team=tonumber(RR.Value('PLAYER_TEAM_NUMBER')) end
+    if team==1 then return 1 elseif team==2 then return -1 end
+    if positionFallback and floor then
+        local root=RR.Root(player)
+        if root then return floor.CFrame:PointToObjectSpace(root.Position).Z>=0 and 1 or -1 end
+    end
+end
+function RR.Net(floor)
+    local map=floor and floor.Parent
+    local colliders=map and map:FindFirstChild('Colliders')
+    local net=colliders and colliders:FindFirstChild('Net')
+    return net,net and floor.CFrame:PointToObjectSpace(net.Position).Z or 0
+end
+function RR.OnOwnCourt(position,floor,margin)
+    local side=RR.TeamSide(LocalPlayer,floor)
+    if not side or not floor or not position then return false end
+    local point=floor.CFrame:PointToObjectSpace(position)
+    local _,netZ=RR.Net(floor)
+    return math.abs(point.X)<=floor.Size.X*.5 and math.abs(point.Z)<=floor.Size.Z*.5 and (point.Z-netZ)*side>=(margin or .25)
+end
 function RR.Reach()
     return 12
 end
 function RR.ContactReach()
-    return 12
+    local stats,control=RR.NativeStats,RR.NativeControl
+    if stats and control and type(stats.GetStatForPlayer)=='function' then
+        local ok,value=pcall(stats.GetStatForPlayer,control,'Reach')
+        if ok and type(value)=='number' and value>0 and value<100 then return value end
+    end
+    local data=RR.Modules['ReplicatedStorage.DataBins.SharedData']
+    return data and data.GAME and tonumber(data.GAME.SWING_HIT_RADIUS) or 14
 end
 function RR.ClampCourt(position, own)
     local floor, root = RR.Floor(), RR.Root()
@@ -618,7 +667,9 @@ function RR.Enemies()
         local p, humanoid = RR.Root(player)
         if player ~= LocalPlayer and p and humanoid and humanoid.Health > 0 then
             local q = floor.CFrame:PointToObjectSpace(p.Position)
-            local opposed = LocalPlayer.Team ~= nil and player.Team ~= nil and player.Team ~= LocalPlayer.Team or q.Z * r.Z < 0
+            local ours=RR.TeamSide(LocalPlayer,floor,true)
+            local theirs=RR.TeamSide(player,floor,true)
+            local opposed=ours and theirs and ours~=theirs
             if opposed and math.abs(q.X) < floor.Size.X*.6 and math.abs(q.Z) < floor.Size.Z*.6 and math.abs(q.Y) < 20 then list[#list+1] = player end
         end
     end
@@ -720,12 +771,13 @@ function RR.ShadowSnapshot()
     if not sample then RR.ShadowMotion=nil;return end
     local previous=RR.ShadowMotion
     local now=os.clock()
-    local dt=previous and previous.Marker==sample.Marker and now-previous.Time or 0
-    if previous and previous.Marker==sample.Marker and dt>=0 and dt<.003 then
-        sample.Velocity=previous.Velocity
+    local same=previous and previous.Marker==sample.Marker
+    local dt=same and now-previous.Time or 0
+    if same and (sample.Position-previous.Position).Magnitude<.0001 then
+        sample.Velocity=dt<.12 and previous.Velocity or Vector3.zero
+    elseif same and dt>=0 and dt<.003 then sample.Velocity=previous.Velocity
     else
-        sample.Velocity=previous and previous.Marker==sample.Marker and dt>.003 and dt<.25
-            and (sample.Position-previous.Position)/dt or Vector3.zero
+        sample.Velocity=same and dt>.003 and dt<.25 and (sample.Position-previous.Position)/dt or Vector3.zero
         RR.ShadowMotion={Marker=sample.Marker,Position=sample.Position,Velocity=sample.Velocity,Time=now}
     end
     sample.Source='shadow XYZ'
@@ -803,6 +855,50 @@ function RR.LandingPrediction(sample,floor,fresh)
         end
         p=nextPosition
     end
+end
+function RR.OpponentShot(sample)
+    if not sample then RR.OpponentShotState=nil;return end
+    local floor=RR.Floor()
+    local side=RR.TeamSide(LocalPlayer,floor)
+    if not floor or not side then return end
+    local _,netZ=RR.Net(floor)
+    local localBall=floor.CFrame:PointToObjectSpace(sample.Position)
+    local localVelocity=floor.CFrame:VectorToObjectSpace(sample.Velocity)
+    local now=os.clock()
+    local nearest,origin,best=nil,nil,24
+    for _,player in ipairs(RR.Enemies()) do
+        local root=RR.Root(player)
+        if root then
+            local distance=(root.Position-sample.Position).Magnitude
+            if distance<best then nearest,origin,best=player,root,distance end
+        end
+    end
+    local state=RR.OpponentShotState
+    if state and (state.Marker~=sample.Marker or not state.Player.Parent or RR.TeamSide(state.Player,floor)==side or now-state.Time>5) then state=nil;RR.OpponentShotState=nil end
+    if (localBall.Z-netZ)*side<0 and nearest then
+        state={Player=nearest,Marker=sample.Marker,Time=now}
+        RR.OpponentShotState=state
+    end
+    if localVelocity.Z*side>2 and state then
+        local target=RR.LandingPrediction(sample,floor)
+        if RR.OnOwnCourt(target,floor,0) then
+            return {Player=state.Player,Origin=sample.Position,Position=target,Kind='PROJECTED LANDING'}
+        end
+    end
+    if not nearest or not origin or (localBall.Z-netZ)*side>=0 then return end
+    local character=nearest.Character
+    local head=character and character:FindFirstChild('Head')
+    local facing=head and head:IsA('BasePart') and head.CFrame.LookVector or origin.CFrame.LookVector
+    local direction=floor.CFrame:VectorToObjectSpace(facing)
+    if direction.Z*side<=.05 then return end
+    local p=floor.CFrame:PointToObjectSpace(origin.Position)
+    local depth=netZ+side*floor.Size.Z*.28
+    local t=(depth-p.Z)/direction.Z
+    if t<=0 then return end
+    local x=p.X+direction.X*t
+    if math.abs(x)>floor.Size.X*.5 then return end
+    local target=floor.CFrame:PointToWorldSpace(Vector3.new(x,floor.Size.Y*.5+.15,depth))
+    return {Player=nearest,Origin=origin.Position,Position=target,Kind='AIM ESTIMATE'}
 end
 function RR.Predict(seconds, steps)
     local sample = RR.Sample

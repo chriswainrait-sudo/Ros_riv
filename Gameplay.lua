@@ -52,6 +52,8 @@ RR.Toggle(Tabs.Main,'AutoCurveCamera','Auto Curve',false,function(enabled)
     elseif RR.ClearCurve then RR.ClearCurve() end
 end)
 RR.Dropdown(Tabs.Main,'CurveDirection','Curve Direction',{'Left','Right','Up','Down','Alternate'},'Left')
+RR.Toggle(Tabs.Main,'DownwardSmash','Downward Smash')
+RR.Slider(Tabs.Main,'DownwardAngle','Downward Angle',55,20,75,0)
 Tabs.Rage:AddSection('Advanced Returns','Left')
 RR.Toggle(Tabs.Rage,'PerfectRelease','Perfect Release')
 RR.Toggle(Tabs.Rage,'AutoSmash','Auto Smash')
@@ -66,9 +68,6 @@ RR.Slider(Tabs.Rage,'MoveThreshold','Move Threshold',3,1,10,1)
 Tabs.Rage:AddSection('Cooldowns (Test)','Left')
 RR.Toggle(Tabs.Rage,'ReduceCooldowns','Reduce Cooldowns')
 RR.Slider(Tabs.Rage,'CooldownPercent','Cooldown Remaining (%)',50,0,100)
-RR.Toggle(Tabs.Rage,'NoSwingCD','No Swing Cooldown')
-RR.Toggle(Tabs.Rage,'NoSetCD','No Set Cooldown')
-RR.Toggle(Tabs.Rage,'NoAbilityCD','No Ability Cooldown')
 RR.Toggle(Tabs.Rage,'NoDashCD','No Dash Cooldown')
 Tabs.Rage:AddParagraph({Title='Test Functions',Content='Changes local cooldowns. The server may still reject an early repeat.'})
 local lastSwing,lastServe,lastDash,lastJump,lastQueue,lastClaim,lastMove,lastAbility=0,0,0,0,0,0,0,0
@@ -79,56 +78,27 @@ local function cooldownFactor(id)
     if S[id] then return 0 end
     return S.ReduceCooldowns and S.CooldownPercent/100 or 1
 end
-local function restoreResult(original,self,key,value,...)
-    local saved=self[key]
-    self[key]=value
-    local result=table.pack(pcall(original,self,...))
-    self[key]=saved
-    if not result[1] then error(result[2],0) end
-    return table.unpack(result,2,result.n)
-end
 local function installCooldowns()
-    local racket=(S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD) and RR.Get('ReplicatedFirst.Classes.RacketHandler')
+    local racket=S.ReduceCooldowns and RR.Get('ReplicatedFirst.Classes.RacketHandler')
     if racket and racket.Moves then
         for _,kind in ipairs({'Swing','Set'}) do
             local move=racket.Moves[kind]
-            local id=kind=='Swing' and 'NoSwingCD' or 'NoSetCD'
             if move and not cooldownHooks[move] then
                 local did=RR.Hook(move,'Cooldown',function(original,self,duration)
-                    local factor=cooldownFactor(id)
+                    local factor=S.ReduceCooldowns and S.CooldownPercent/100 or 1
                     return original(self,(duration or self.CooldownDuration)*factor)
                 end)
-                if did then
-                    cooldownHooks[move]=true
-                    RR.Hook(move,'CanUse',function(original,self,...)
-                        if S[id] and self.IsCooldown then return restoreResult(original,self,'IsCooldown',false,...) end
-                        return original(self,...)
-                    end)
-                end
+                if did then cooldownHooks[move]=true end
             end
         end
     end
-    local handler=(S.ReduceCooldowns or S.NoAbilityCD) and RR.Get('ReplicatedFirst.Classes.AbilityHandler')
+    local handler=S.ReduceCooldowns and RR.Get('ReplicatedFirst.Classes.AbilityHandler')
     if handler and not cooldownHooks[handler] then
         local did=RR.Hook(handler,'GetAbilityCooldown',function(original,self,...)
             local duration=original(self,...)
-            if type(duration)=='number' then return duration*cooldownFactor('NoAbilityCD') end
-            return duration
+            return type(duration)=='number' and duration*(S.ReduceCooldowns and S.CooldownPercent/100 or 1) or duration
         end)
-        if did then
-            cooldownHooks[handler]=true
-            RR.Hook(handler,'CanUse',function(original,self,name,...)
-                if S.NoAbilityCD and self.AbilityCooldowns and self.AbilityCooldowns[name] then
-                    local old=self.AbilityCooldowns[name]
-                    self.AbilityCooldowns[name]=false
-                    local result=table.pack(pcall(original,self,name,...))
-                    self.AbilityCooldowns[name]=old
-                    if not result[1] then error(result[2],0) end
-                    return table.unpack(result,2,result.n)
-                end
-                return original(self,name,...)
-            end)
-        end
+        if did then cooldownHooks[handler]=true end
     end
     local control=(S.ReduceCooldowns or S.NoDashCD) and RR.Control()
     local movement=control and control.Movement
@@ -156,7 +126,7 @@ function RR.Target()
     if not root then return end
     if not floor then return end
     local here=floor.CFrame:PointToObjectSpace(root.Position)
-    local sign=here.Z>=0 and -1 or 1
+    local sign=-(RR.TeamSide(LocalPlayer,floor,true) or 1)
     local enemies=RR.Enemies()
     local best,bestScore=nil,-math.huge
     for _,x in ipairs({-.34,0,.34}) do
@@ -168,13 +138,40 @@ function RR.Target()
     end
     return best
 end
+function RR.DownwardDirection(origin)
+    local floor=RR.Floor()
+    local side=RR.TeamSide(LocalPlayer,floor)
+    if not floor or not side or not origin then return end
+    local net,netZ=RR.Net(floor)
+    local top=net and net.Position.Y+net.Size.Y*.5+.7 or floor.Position.Y+floor.Size.Y*.5+12
+    local localOrigin=floor.CFrame:PointToObjectSpace(origin)
+    if (localOrigin.Z-netZ)*side<.5 or origin.Y<=top then return end
+    local distance=math.abs(localOrigin.Z-netZ)
+    local maxPitch=math.deg(math.atan2(origin.Y-top,distance+.7))
+    local pitch=math.min(tonumber(S.DownwardAngle) or 55,maxPitch)
+    if pitch<12 then return end
+    local ground=floor.Position.Y+floor.Size.Y*.5+.5
+    local travel=(origin.Y-ground)/math.tan(math.rad(pitch))
+    local depth=math.clamp(travel-distance,3,floor.Size.Z*.45)
+    local target=RR.Target()
+    local localTarget=target and floor.CFrame:PointToObjectSpace(target) or localOrigin
+    local point=floor.CFrame:PointToWorldSpace(Vector3.new(math.clamp(localTarget.X,-floor.Size.X*.4,floor.Size.X*.4),floor.Size.Y*.5+.5,netZ-side*depth))
+    local flat=Vector3.new(point.X-origin.X,0,point.Z-origin.Z)
+    if flat.Magnitude<.01 then return end
+    local forward=floor.CFrame:VectorToObjectSpace(flat.Unit)
+    local netDistance=distance/math.max(.01,math.abs(forward.Z))
+    pitch=math.min(pitch,math.deg(math.atan2(origin.Y-top,netDistance+.7)))
+    if pitch<12 then return end
+    return flat.Unit*math.cos(math.rad(pitch))-Vector3.yAxis*math.sin(math.rad(pitch))
+end
 local curveBindings=setmetatable({},{__mode='k'})
+local curveFunctionHooks=setmetatable({},{__mode='k'})
 local curveSign,curveCharging,curveStart=1,false,0
 local curveBase,curveMode,curveUntil,curveRoute,curveShotSign
 local curveOwner={}
 local curveInitialCamera=Workspace.CurrentCamera
 local function aimEnabled()
-    return S.AutoCurveCamera or S.CornerAim or S.AutoSmash or S.AutoFarm
+    return S.AutoCurveCamera or S.DownwardSmash or S.CornerAim or S.AutoSmash or S.AutoFarm
 end
 local function getCurveRoute()
     local env=getgenv and getgenv() or _G
@@ -232,8 +229,15 @@ local function curveFrame(alpha)
             end
         end
     end
+    local smashing=false
+    if S.DownwardSmash then
+        local sample=RR.ShadowSnapshot() or RR.SwingSample
+        local origin=sample and (sample.Position-root.Position).Magnitude<20 and sample.Position or root.Position
+        local downward=RR.DownwardDirection(origin)
+        if downward then direction=downward;smashing=true end
+    end
     local frame=CFrame.lookAt(camera.CFrame.Position,camera.CFrame.Position+direction)
-    if S.AutoCurveCamera then
+    if S.AutoCurveCamera and not smashing then
         local mode=curveMode or S.CurveDirection
         local sign=mode=='Left' and 1 or mode=='Right' and -1 or curveShotSign or curveSign
         local yaw=(mode=='Left' or mode=='Right' or mode=='Alternate') and sign*40*alpha or 0
@@ -257,7 +261,7 @@ local function updateCurve()
         return
     end
     curveRoute=curveRoute or getCurveRoute()
-    if not curveRoute or not curveRoute.Ready then RR.Faults.AutoCurve='Camera routing is unavailable.';return end
+    if not curveRoute then curveRoute={Scopes=setmetatable({},{__mode='k'})} end
     local remote=ReplicatedStorage:FindFirstChild('ReplicateCamLook')
     if remote and (remote:IsA('UnreliableRemoteEvent') or remote:IsA('RemoteEvent')) then curveRoute.Remote=remote end
     curveRoute.Owner=curveOwner
@@ -276,17 +280,17 @@ local function updateCurve()
         curveFrame(math.clamp((now-curveStart)/.12,0,1))
     elseif curveUntil and now<curveUntil then curveFrame(1)
     else curveCharging,curveBase,RR.CurveFrame=false,nil,nil end
-    if not swing or curveBindings[swing] then return end
-    local nativeCamera=curveInitialCamera
+    local candidate=swing and swing._useEnd or RR.NativeSwingEnd
+    if type(candidate)~='function' then RR.ScanRuntime();RR.Faults.AutoCurve='Waiting for the native Swing release.';return end
+    if swing and curveBindings[swing] or curveFunctionHooks[candidate] then RR.AimAvailable=true;return end
     local inspect=getupvalues or debug and debug.getupvalues
-    if type(inspect)=='function' then
-        local ok,values=pcall(inspect,swing._useEnd)
-        if ok and type(values)=='table' then
-            for _,value in pairs(values) do if typeof(value)=='Instance' and value:IsA('Camera') then nativeCamera=value;break end end
-        end
-    end
-    local installed=RR.Hook(swing,'_useEnd',function(original,self,...)
+    local write=setupvalue or debug and debug.setupvalue
+    local function run(original,self,...)
         if PrimeRuntime.IsShuttingDown or not aimEnabled() or RR.Value('PLAYER_ACTIVE_STATE')==false then return original(self,...) end
+        if type(self)=='table' and type(self.Racket)=='table' then
+            RR.NativeRacket=self.Racket
+            RR.Modules['ReplicatedFirst.Classes.RacketHandler']=self.Racket
+        end
         if not curveCharging then
             local camera=Workspace.CurrentCamera
             curveBase,curveMode,curveShotSign=camera and camera.CFrame,S.CurveDirection,curveSign
@@ -296,22 +300,57 @@ local function updateCurve()
         curveUntil=os.clock()+.18
         local thread=coroutine.running()
         local prior=curveRoute.Scopes[thread]
-        curveRoute.Scopes[thread]={Camera=camera,CachedCamera=nativeCamera,Frame=frame}
+        curveRoute.Scopes[thread]={Camera=camera,CachedCamera=curveInitialCamera,Frame=frame}
+        local restore={}
+        if type(inspect)=='function' and type(write)=='function' then
+            local ok,values=pcall(inspect,original)
+            if ok and type(values)=='table' then
+                for index,value in pairs(values) do
+                    if type(index)=='number' and typeof(value)=='Instance' and value:IsA('Camera') then
+                        local changed=pcall(write,original,index,RR.CurveCamera)
+                        if changed then restore[#restore+1]={index,value} end
+                    end
+                end
+            end
+        end
+        if #restore==0 and not curveRoute.Ready then
+            curveRoute.Scopes[thread]=prior
+            RR.Faults.AutoCurve='This executor does not expose a working camera route.'
+            return original(self,...)
+        end
         local remote=curveRoute.Remote
         if remote then
             local direction=frame.LookVector
             pcall(remote.FireServer,remote,direction.X,direction.Y,direction.Z,Workspace:GetServerTimeNow())
         end
-        local results=table.pack(pcall(original,self,...))
+        local args=table.pack(...)
+        if S.AutoCurveCamera and not S.DownwardSmash and args.n>0 then
+            local mode=curveMode or S.CurveDirection
+            local side=mode=='Left' and -1 or mode=='Right' and 1 or -curveShotSign
+            args[1]=Vector2.new((mode=='Left' or mode=='Right' or mode=='Alternate') and side or 0,mode=='Up' and -1 or mode=='Down' and 1 or 0)
+        end
+        local results=table.pack(pcall(original,self,table.unpack(args,1,args.n)))
+        for i=#restore,1,-1 do pcall(write,original,restore[i][1],restore[i][2]) end
         curveRoute.Scopes[thread]=prior
         curveCharging=false
         if S.CurveDirection=='Alternate' then curveSign=-curveSign end
         RR.Faults.AutoCurve=not results[1] and tostring(results[2]):sub(1,160) or nil
         if not results[1] then error(results[2],0) end
         return table.unpack(results,2,results.n)
-    end)
-    if installed then curveBindings[swing]=true end
-    RR.AimAvailable=installed==true or curveBindings[swing]==true
+    end
+    local installed
+    if swing then installed=RR.Hook(swing,'_useEnd',run)
+    elseif type(hookfunction)=='function' then
+        local original
+        local ok,result=pcall(hookfunction,candidate,function(self,...)return run(original,self,...)end)
+        if ok and type(result)=='function' then
+            original=result;installed=true;curveFunctionHooks[candidate]=true
+            TrackRuntimeCleanup(function() pcall(hookfunction,candidate,original) end)
+        end
+    end
+    if installed then curveBindings[swing or candidate]=true end
+    RR.AimAvailable=installed==true
+
 end
 TrackRuntimeConnection(RunService.RenderStepped:Connect(function()
     local ok,failure=pcall(updateCurve)
@@ -367,8 +406,25 @@ local function nativeSwing(dt)
         local abort=not sample or identity~=nativeHeldBall or root~=nativeHeldRoot or distance>180
         local release=abort or now-nativePressedAt>=math.max(1.2,chargeDuration()+.8)
         if nativeCharging then
-            if not charge or distance and distance<=radius then release=true end
-            if sample and closing<-.5 then
+            if not charge then release=true end
+            if sample then
+                local reach=math.max(.5,math.min(radius,RR.ContactReach())-.1)
+                local contact=distance<=reach
+                local racket=RR.NativeRacket
+                local swing=racket and racket.Moves and racket.Moves.Swing
+                if contact and swing and type(swing.DidHit)=='function' then
+                    local ok,hit=pcall(swing.DidHit,swing,root.Position,reach)
+                    if ok then contact=hit==true end
+                end
+                local full=now-nativePressedAt>=chargeDuration()+.04
+                if swing and type(swing.IsFullPower)=='boolean' then full=swing.IsFullPower end
+                local a=velocity:Dot(velocity)
+                local b=delta:Dot(velocity)
+                local disc=b*b-a*(distance*distance-reach*reach)
+                local exit=a>.001 and disc>=0 and (-b+math.sqrt(disc))/a or math.huge
+                if contact and (full or exit<=.075) then release=true end
+            end
+            if sample and closing<-.5 and distance>RR.ContactReach() then
                 nativeAwaySince=nativeAwaySince or now
                 if now-nativeAwaySince>.12 then release=true end
             else nativeAwaySince=nil end
@@ -383,7 +439,7 @@ local function nativeSwing(dt)
         if nativeAttempted and now-nativeOutsideSince>=(mode==2 and .06 or .2) and now-nativeHit>=(mode==2 and .25 or .6) then nativeAttempted=false end
     else nativeOutsideSince=nil end
     if nativeAttempted or now-nativeHit<(mode==2 and .25 or .6) or now<nativeRetryAt then return end
-    local startRadius=charge and math.min(180,radius+math.max(closing,0)*(chargeDuration()+.1)) or radius
+    local startRadius=charge and not S.AutoCharge and math.min(90,radius+math.max(closing,0)*chargeDuration()) or radius
     if distance>startRadius or distance>radius and closing<=1 then return end
     if charge then
         local racket=RR.NativeRacket
@@ -454,9 +510,7 @@ end
 local function landingTarget(ground,root,floor)
     if not ground or not floor or not floor.Parent then return end
     local point=floor.CFrame:PointToObjectSpace(ground)
-    local here=floor.CFrame:PointToObjectSpace(root.Position)
-    local sign=here.Z>=0 and 1 or -1
-    if math.abs(point.X)>floor.Size.X*.5 or math.abs(point.Z)>floor.Size.Z*.5 or point.Z*sign<2 then return end
+    if not RR.OnOwnCourt(ground,floor,2) then return end
     return Vector3.new(ground.X,root.Position.Y,ground.Z)
 end
 local function dashCeiling(root)
@@ -509,6 +563,7 @@ local function updateLandingDash(now)
     landingMarker=sample.Marker
     if not landingReady or sample.Height<.4 or sample.Velocity.Y>=-.05 or sample.Position.Y>dashCeiling(root) or now-landingAttempt<.4 then return end
     local floor=RR.Floor()
+    if not RR.OnOwnCourt(sample.Position,floor,.3) then return end
     local impact=RR.LandingPrediction(sample,floor,true)
     local target=landingTarget(impact,root,floor)
     if not target then landingReady=true;return end
@@ -612,7 +667,8 @@ end
 local slowTick=0
 local function update(dt)
     if PrimeRuntime.IsShuttingDown then return end
-    RR.NeedsRuntime=S.InstantDashToBall or swingEnabled() or S.AutoCurveCamera or S.CornerAim or S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
+    RR.NeedsSwingRoute=aimEnabled()
+    RR.NeedsRuntime=S.InstantDashToBall or swingEnabled() or S.AutoCurveCamera or S.DownwardSmash or S.CornerAim or S.ReduceCooldowns or S.NoDashCD or active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.Intercept or S.AutoJump or active('AutoPlay') or active('AutoRematch') or S.AutoClaim or S.AutoSmash
     if swingEnabled() then
         local ok,err=pcall(nativeSwing,dt)
         RR.Faults.SwingInputLoop=not ok and tostring(err):sub(1,180) or nil
@@ -623,8 +679,8 @@ local function update(dt)
     slowTick+=dt
     if slowTick>=1 then
         slowTick=0
-        if S.AutoCurveCamera or S.CornerAim or S.AutoSmash or S.AutoFarm then updateCurve() end
-        if S.ReduceCooldowns or S.NoSwingCD or S.NoSetCD or S.NoAbilityCD or S.NoDashCD then installCooldowns() end
+        if S.AutoCurveCamera or S.DownwardSmash or S.CornerAim or S.AutoSmash or S.AutoFarm then updateCurve() end
+        if S.ReduceCooldowns or S.NoDashCD then installCooldowns() end
         if active('AutoPlay') and not RR.Active() then queueMatch() end
         local rematch=active('AutoRematch') and RR.Value('MATCHMAKING_CAN_REMATCH')==true
         if not rematch then wasRematch=false end
@@ -638,7 +694,7 @@ local function update(dt)
             actions.PLAYER_LEVEL_CLAIM_ALL_REWARDS:Fire()
         end
     end
-    local combat=active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.AutoSmash or S.Intercept or S.AutoJump
+    local combat=active('AutoSave') or active('AutoServe') or active('AutoPosition') or S.AutoAbility or S.AutoSmash or S.DownwardSmash or S.Intercept or S.AutoJump
     local ballVisuals=S.BallHighlight or S.BallTrail or S.BallTrajectory or S.LandingMarker
     local sample
     if combat or ballVisuals then sample=RR.Snapshot() elseif swingEnabled() then sample=RR.SwingSample else RR.Sample=nil end
@@ -673,7 +729,7 @@ local function update(dt)
     local expected=future.Magnitude<distance
     local parry=swingEnabled()
     if hitBall==ball and now-hitAt<.22 then incoming=false end
-    if S.AutoSmash or S.AutoJump then
+    if S.AutoSmash or S.AutoJump or S.DownwardSmash then
         if incoming and distance<reach+12 and p.Y>root.Position.Y+S.SmashHeight then jump(root,humanoid,now) end
     end
     if active('AutoSave') and incoming and p.Y-floorY<S.SaveHeight and v.Y<0 and distance<=reach-.15 and not racket.Lock.Locked then
@@ -691,7 +747,7 @@ local function update(dt)
         local actions=RR.Get('ReplicatedStorage.Actions')
         if handler and champions and inventory and actions then
             local name=champions.GetAbilityForSlotIndex(inventory:Get(),1)
-            if name and (S.NoAbilityCD or not handler.AbilityCooldowns[name]) and handler:CanUse(name) then
+            if name and not handler.AbilityCooldowns[name] and handler:CanUse(name) then
                 lastAbility=now
                 actions.ABILITY_USE_CTC:Fire(name)
             end

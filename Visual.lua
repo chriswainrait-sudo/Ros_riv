@@ -32,6 +32,39 @@ trail.Lifetime=.45
 trail.Enabled=false
 trail.FaceCamera=true
 trail.Transparency=NumberSequence.new(.15,1)
+local opponentLine=part('OpponentShotDirection',Color3.fromRGB(105,190,255))
+local opponentPoint=part('OpponentShotLanding',Color3.fromRGB(105,190,255),Enum.PartType.Cylinder)
+opponentPoint.Size=Vector3.new(.08,3.5,3.5)
+local opponentLabel=Instance.new('BillboardGui',fx)
+opponentLabel.Adornee=opponentPoint
+opponentLabel.AlwaysOnTop=true
+opponentLabel.Enabled=false
+opponentLabel.Size=UDim2.fromOffset(190,42)
+opponentLabel.StudsOffset=Vector3.new(0,2,0)
+local opponentText=Instance.new('TextLabel',opponentLabel)
+opponentText.Size=UDim2.fromScale(1,1)
+opponentText.BackgroundTransparency=1
+opponentText.Font=Enum.Font.GothamMedium
+opponentText.TextSize=11
+opponentText.TextColor3=white
+opponentText.TextStrokeTransparency=.3
+local function opponentPreview()
+    local preview=S.OpponentPrediction and RR.OpponentShot(RR.ShadowSnapshot())
+    opponentLabel.Enabled=preview~=nil and preview~=false
+    if not preview then opponentLine.Transparency,opponentPoint.Transparency=1,1;return end
+    local floor=RR.Floor()
+    local point=preview.Position
+    opponentPoint.CFrame=CFrame.new(point.X,floor.Position.Y+floor.Size.Y*.5+.12,point.Z)*CFrame.Angles(0,0,math.pi/2)
+    local delta=point-preview.Origin
+    if delta.Magnitude>.01 then
+        opponentLine.Size=Vector3.new(.07,.07,delta.Magnitude)
+        opponentLine.CFrame=CFrame.lookAt((point+preview.Origin)*.5,point)
+    end
+    local estimated=preview.Kind=='AIM ESTIMATE'
+    opponentLine.Transparency=estimated and .65 or .3
+    opponentPoint.Transparency=estimated and .7 or .35
+    opponentText.Text=preview.Kind..'\n'..preview.Player.DisplayName
+end
 local segments={}
 for i=1,36 do segments[i]=part('Path',Color3.fromRGB(155,105,255)) end
 Tabs.Visual:AddSection('Ball Visuals','Left')
@@ -39,6 +72,9 @@ RR.Toggle(Tabs.Visual,'BallHighlight','Ball Highlight')
 RR.Toggle(Tabs.Visual,'BallTrail','Ball Trail')
 RR.Toggle(Tabs.Visual,'BallTrajectory','Ball Trajectory')
 RR.Toggle(Tabs.Visual,'LandingMarker','Landing Marker')
+RR.Toggle(Tabs.Visual,'OpponentPrediction','Opponent Shot Prediction',false,function(enabled)
+    if not enabled then RR.OpponentShotState=nil end
+end)
 RR.Toggle(Tabs.Visual,'ParryRange','Parry Range')
 RR.Slider(Tabs.Visual,'TrajectoryTime','Trajectory Duration',1.8,.3,3,1)
 RR.Toggle(Tabs.Visual,'EnemyESP','Opponent Highlight')
@@ -269,7 +305,7 @@ local function update(dt)
     local visible=sample and not sample.Ball.Anchored and sample.Ball.Transparency~=1
     ballMarker.Transparency=visible and S.BallHighlight and .2 or 1
     trail.Enabled=visible and S.BallTrail or false
-    if visible then ballMarker.CFrame=sample.Ball._lastCFrame or CFrame.new(p) end
+    if visible then ballMarker.CFrame=RR.Field(sample.Ball,'_lastCFrame') or CFrame.new(p) end
     local root=RR.Root()
     range.Transparency=root and S.ParryRange and .92 or 1
     if root and S.ParryRange then range.Position=root.Position; range.Size=Vector3.one*math.min(RR.Reach(),S.ParryRadius)*2 end
@@ -290,9 +326,10 @@ local function update(dt)
         end
         local floor=#points>0 and RR.Floor()
         local last=points[#points]
-        local grounded=floor and last and last.Y<=floor.Position.Y+floor.Size.Y*.5+((sample and sample.Ball.Radius) or .5)+.4
+        local grounded=floor and last and last.Y<=floor.Position.Y+floor.Size.Y*.5+((sample and RR.Field(sample.Ball,'Radius')) or .5)+.4
         landing.Transparency=S.LandingMarker and visible and grounded and .35 or 1
         if last and floor then landing.CFrame=CFrame.new(last.X,floor.Position.Y+floor.Size.Y*.5+.1,last.Z)*CFrame.Angles(0,0,math.pi/2) end
+        opponentPreview()
         playersVisual()
         if not S.Emotes or emoteCharacter~=LocalPlayer.Character then stopEmote()
         elseif currentEmote and S.StopEmoteMoving then local _,h=RR.Root(); if h and h.MoveDirection.Magnitude>.1 then stopEmote() end end
